@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ChartNoAxesCombined, Check, ChevronDown, Database, Plus, Ruler } from 'lucide-react'
 import { waterService } from '../services/triton'
 import { IntegrationEmpty, IntegrationField, IntegrationHeader, IntegrationNotice, IntegrationPagination } from './IntegrationUI'
+import AlertStatusSelect from './AlertStatusSelect'
 
 const number = (value) => Number(value).toLocaleString('pt-BR', { maximumFractionDigits: 3 })
+const accents = { acute: '\u0301', grave: '\u0300', circ: '\u0302', tilde: '\u0303', uml: '\u0308', cedil: '\u0327' }
+const reservoirLabel = (name) => name.replace(/&([A-Za-z])(acute|grave|circ|tilde|uml|cedil);/g, (_, letter, accent) => (letter + accents[accent]).normalize('NFC'))
 
 function CurvePreview({ curve }) {
   const points = curve.points.map((point) => ({ x: Number(point.level), y: Number(point.volume) }))
@@ -12,7 +15,9 @@ function CurvePreview({ curve }) {
   return <div className="integration-curve-preview"><div className="integration-chart-heading"><div><strong>Relação cadastrada</strong><span>Interpolação linear entre pontos · m / m³</span></div><span>{points.length} pontos</span></div><svg viewBox="0 0 480 150" role="img" aria-label={`Curva do levantamento: ${points.map((point) => `${number(point.x)} metros, ${number(point.y)} metros cúbicos`).join('; ')}`} preserveAspectRatio="none"><line x1="34" y1="20" x2="454" y2="20" className="integration-chart-grid" /><line x1="34" y1="71" x2="454" y2="71" className="integration-chart-grid" /><line x1="34" y1="122" x2="454" y2="122" className="integration-chart-grid" /><polyline points={coords.map((point) => `${point.px},${point.py}`).join(' ')} className="integration-chart-line" />{coords.map((point, index) => <circle key={index} cx={point.px} cy={point.py} r="3.5" className="integration-chart-point" />)}</svg><div className="integration-chart-axis"><span>{number(minX)} m</span><span>COTA · FAIXA DO LEVANTAMENTO</span><span>{number(maxX)} m</span></div><div className="integration-point-list">{points.map((point, index) => <span key={index}><b>{number(point.x)} m</b> <ArrowRight size={12} aria-hidden="true" /> {number(point.y)} m³</span>)}</div></div>
 }
 
-export default function StageCurves({ reservoirs }) {
+const demoCurve = { points: [{ level: 0, volume: 0 }, { level: 2, volume: 1800 }, { level: 4, volume: 4200 }, { level: 6, volume: 7200 }, { level: 8, volume: 11000 }] }
+
+export default function StageCurves({ reservoirs, isDemo = false }) {
   const [reservoirId, setReservoirId] = useState(''), [curves, setCurves] = useState([]), [error, setError] = useState(''), [notice, setNotice] = useState(''), [page, setPage] = useState(0)
   const [level, setLevel] = useState(''), [curveDate, setCurveDate] = useState(''), [volume, setVolume] = useState(null), [selectedCurve, setSelectedCurve] = useState(''), [previewId, setPreviewId] = useState(null), [loading, setLoading] = useState(false), [busy, setBusy] = useState(false)
   const request = useRef(0)
@@ -67,7 +72,18 @@ export default function StageCurves({ reservoirs }) {
 
   return <section className="integration-panel stage-curves">
     <IntegrationHeader icon={ChartNoAxesCombined} eyebrow="GEOMETRIA DO RESERVATÓRIO" title="Curvas cota–volume" description="Cadastre versões do levantamento e aprove a vigência antes de usá-las nos cálculos." />
-    <div className="integration-selector"><IntegrationField label="Reservatório"><select value={reservoirId} onChange={(e) => { setReservoirId(e.target.value); setPage(0); setVolume(null); setPreviewId(null); setSelectedCurve(''); setNotice('') }}><option value="">Selecione um reservatório</option>{reservoirs.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></IntegrationField><p>Os pontos precisam vir de levantamento cota–volume; o perímetro KML não substitui essa curva.</p></div>
+    <div className="integration-selector curve-reservoir-selector">
+      <div className="integration-field"><span>Reservatório</span><AlertStatusSelect
+        label="Reservatório" listLabel="Reservatórios disponíveis" value={reservoirId}
+        options={[{ value: '', label: 'Selecione um reservatório' }, ...reservoirs.map((r) => ({ value: String(r.id), label: reservoirLabel(r.name) }))]}
+        onChange={(value) => { setReservoirId(value); setPage(0); setVolume(null); setPreviewId(null); setSelectedCurve(''); setNotice('') }}
+      /></div>
+      <p>Use pontos de um levantamento cota–volume. O perímetro KML não substitui essa curva.</p>
+    </div>
+    {isDemo && <details className="integration-disclosure">
+      <summary><ChartNoAxesCombined size={16} /><span>Ver curva de exemplo<small>Pontos simulados, somente para visualização</small></span><ChevronDown size={16} /></summary>
+      <div className="integration-disclosure-body"><CurvePreview curve={demoCurve} /></div>
+    </details>}
     {reservoirId && <>
       <details className="integration-disclosure"><summary><Plus size={16} /><span>Cadastrar levantamento<small>Adiciona uma versão sem alterar as anteriores</small></span><ChevronDown size={16} /></summary><form className="integration-disclosure-body" onSubmit={submit}>
         <div className="integration-form-grid three"><IntegrationField label="Data do levantamento"><input type="date" name="survey_date" required /></IntegrationField><IntegrationField label="Origem do levantamento"><input name="survey_source" placeholder="Documento ou levantamento" required /></IntegrationField><IntegrationField label="Responsável"><input name="survey_responsible" placeholder="Nome do responsável" required /></IntegrationField></div>

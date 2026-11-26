@@ -1,6 +1,16 @@
 # Preparação para a integração do Sistema Triton
 
-Esta revisão registra o estado do repositório e os pontos que ainda precisam de implementação ou validação antes de conectar fontes externas. Os exemplos e a conta de demonstração são sintéticos; não representam medições, outorgas ou tarifas reais.
+Esta página preserva o diagnóstico inicial abaixo. Para o estado atual, consulte também [o registro de verificação](integracoes-etapa-atual.md). Os exemplos e a conta de demonstração são sintéticos.
+
+## Integrações no código atual
+
+| Fonte | O que está pronto | Próximo passo com fonte real |
+| --- | --- | --- |
+| INMET | `app/integrations/inmet.py` busca o ZIP anual oficial sob demanda e interpreta o CSV conforme `INMET_CSV_SCHEMA_JSON`. O endpoint de sincronização usa a estação da propriedade e mantém as observações como brutas. | Obter um ZIP oficial com ano e código de estação conhecidos. Conferir cabeçalhos, unidade, fuso e marcadores de ausência. Configurar o mapeamento e repetir a importação para verificar unidade, horário e deduplicação. Para uso no balanço, confirmar o intervalo de referência da chuva e revisar a qualidade. |
+| CEMIG | `app/integrations/aneel_tariffs.py` consulta a API oficial CKAN da ANEEL. O fluxo de Energia lista e importa tarifas selecionadas com origem e vigência. A cobertura atual é grupo B convencional. | Comparar uma resposta real da ANEEL com a classificação, modalidade e período de uma unidade consumidora da CEMIG-D. Conferir TUSD e TE e a conversão para R$/kWh antes de importar. |
+| Outorga | Upload privado, texto de PDF, OCR local configurável, revisão e histórico estão disponíveis. O cadastro e os limites passam por conferência humana. | Informar o órgão emissor, URL autorizada e exemplo de consulta ou PDF oficial. Confirmar o identificador, o acesso e os campos a extrair. A coleta automática do portal ainda não tem adaptador. Para documento digitalizado, instalar Tesseract com português e validar o OCR local. |
+
+## Diagnóstico inicial preservado para referência
 
 ## O que já está disponível
 

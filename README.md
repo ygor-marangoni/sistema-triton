@@ -24,7 +24,7 @@ O [registro da etapa atual](docs/integracoes-etapa-atual.md) apresenta o estado 
 - Tarifas: na aba **Energia**, **Consultar tarifas oficiais** busca registros de aplicação da CEMIG no conjunto público de tarifas homologadas da [ANEEL](https://dadosabertos.aneel.gov.br/dataset/tarifas-distribuidoras-energia-eletrica/resource/fcf2906c-7c32-4b9b-a637-054e7a5234f4). O usuário escolhe classe e vigência antes de importar para a propriedade. O cálculo usa TUSD + TE convertidos para R$/kWh quando a unidade publicada é compatível; não inclui tributos, bandeiras nem reproduz a fatura. Também é possível cadastrar a tarifa da conta como origem manual. O custo permanece uma estimativa separada da cobrança pelo uso da água. A consulta real não foi validada por teste automatizado.
 - Hidrômetros e outorgas possuem edição, estado ativo/inativo e histórico; não há exclusão física. Vínculos por intervalo são registrados em `/hydrometers/{id}/outorga-links`, sem aplicar o vínculo atual a leituras anteriores; intervalos sem vínculo comprovado ficam pendentes. Após existir vínculo histórico, a vigência legal da outorga não pode ser editada. Eventos de totalizador são registros manuais e não recalculam leituras.
 - O painel de outorga mostra os dias com leituras elegíveis, somas semanais parciais, limite e médias das vazões informadas. A saída é identificada como dado da propriedade, sem vínculo presumido com a outorga; lacunas não são zero. Hidrômetros aceitam coordenadas opcionais e aparecem no mapa do balanço com a estação meteorológica e os perímetros KML disponíveis.
-- A página **Uso hídrico** e a seção de evaporação exibem o acompanhamento da outorga. `GET /outorgas/{id}/usage/annual?year=AAAA` apresenta os volumes mensais elegíveis como parciais; meses sem leitura permanecem ausentes. A cobrança pelo uso da água continua indisponível até haver fonte e critérios definidos.
+- **Uso hídrico** reúne os gráficos da outorga. **Outorga** concentra cadastro, limites e documentos. **Evaporação** mostra a perda estimada, seu histórico e o mapa. `GET /outorgas/{id}/usage/annual?year=AAAA` apresenta volumes mensais parciais e preserva meses sem leitura.
 - A leitura assistida por imagem foi descontinuada: a interface não a oferece e as operações de envio e revisão retornam `410`. As imagens, revisões e leituras já registradas permanecem preservadas; a leitura direta de nível continua disponível.
 - Propriedades: **Excluir propriedade** arquiva o cadastro, preservando leituras, documentos, vínculos e revisões. A lista **Arquivadas** permite restauração; as ações de arquivar/restaurar ficam registradas no histórico.
 - Alertas são avaliados sob demanda; `GET /properties/{id}/alert-evaluations` lista avaliações. A última falha de coleta é sinalizada sem substituir observações anteriores. Não há agendador.
@@ -51,29 +51,29 @@ Se o estado for `Stopped`, abra `services.msc`, encontre o serviço PostgreSQL e
 No pgAdmin, conecte-se ao servidor local como administrador (normalmente `postgres`) e abra o **Query Tool** conectado ao banco `postgres`. Execute esta instrução:
 
 ```sql
-CREATE ROLE triton WITH LOGIN PASSWORD 'triton_dev';
+CREATE ROLE triton_dev_local WITH LOGIN PASSWORD 'SUBSTITUA_POR_UMA_SENHA_LOCAL';
 ```
 
-Se o role `triton` já existir, não repita o `CREATE ROLE`; atualize a senha, se necessário, com `ALTER ROLE triton WITH LOGIN PASSWORD 'triton_dev';`.
+Escolha a senha local antes de executar. Se a role já existir, use a senha configurada para ela.
 
 Em uma execução separada do Query Tool, crie o banco:
 
 ```sql
-CREATE DATABASE triton OWNER triton;
+CREATE DATABASE triton_dev_local OWNER triton_dev_local;
 ```
 
-Se o banco já existir, mantenha-o e ajuste `DATABASE_URL` em `backend/.env` para os dados reais da sua instalação. A URL usada pelo projeto tem o formato SQLAlchemy `postgresql+psycopg://usuario:senha@host:porta/banco`; o driver é Psycopg 3, instalado pelo pacote `psycopg[binary]` em `backend/requirements.txt`.
+Na raiz do repositório, execute `Copy-Item backend\.env.example backend\.env` se `backend/.env` ainda não existir. Edite `DATABASE_URL` com a senha e a porta escolhidas. A URL tem o formato `postgresql+psycopg://usuario:senha@host:porta/banco`. Se a senha contiver caracteres reservados de URL, codifique esses caracteres. Defina também um `SECRET_KEY` exclusivo para sua instalação.
 
 ## Subir pela primeira vez (Windows PowerShell, sem Docker)
 
 Na raiz do repositório:
 
 ```powershell
-if (!(Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
 python -m venv backend/.venv
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 Set-Location backend
-$env:CORS_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:5175'
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic current
 .\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8013 --reload
 ```
 
@@ -86,19 +86,21 @@ npm ci
 npm run dev
 ```
 
-Abra `http://localhost:5173`; documentação da API em `http://localhost:8013/docs` e verificação em `http://localhost:8013/health`. O front-end usa `VITE_API_BASE_URL` de `frontend/.env`; o padrão e o exemplo apontam para `http://localhost:8013`. A URL mantém a API no mesmo site do front-end, para que a sessão `SameSite=Lax` seja enviada pelo navegador. A API local permite as origens Vite indicadas no comando acima. A configuração local existente foi conferida e contém somente a URL; o arquivo continua ignorado pelo Git.
+Abra `http://localhost:5173`, crie uma conta pela tela inicial e cadastre uma propriedade. A API oferece documentação em `http://localhost:8013/docs` e verificação em `http://localhost:8013/health`. Use `localhost` nos dois endereços para que o navegador envie o cookie de sessão. Se trocar a porta do Vite, atualize `CORS_ORIGINS` em `backend/.env`.
 
-Não execute `alembic upgrade head` contra `backend/.env` sem confirmar o banco de destino. Neste repositório, esse arquivo local aponta para `triton`, que está na revisão `0006`; não o use para esta validação. Para preparar um banco isolado de integração, siga [Validar PostgreSQL de teste](#validar-postgresql-de-teste-windows) e use o script fornecido.
+Execute as migrações acima somente depois de confirmar que `DATABASE_URL` aponta para o banco local novo. Para trabalhar com o cenário sintético e rodar os testes da API em PostgreSQL, use [Validar PostgreSQL de teste](#validar-postgresql-de-teste-windows).
 
 ## Linux/macOS com PostgreSQL instalado
 
 ```bash
 test -f backend/.env || cp backend/.env.example backend/.env
+# Edite backend/.env para usar o banco local novo antes de continuar.
 python3 -m venv backend/.venv
 . backend/.venv/bin/activate
 python -m pip install -r backend/requirements.txt
 cd backend
-export CORS_ORIGINS='http://localhost:5173,http://127.0.0.1:5173'
+alembic upgrade head
+alembic current
 uvicorn app.main:app --host 127.0.0.1 --port 8013 --reload
 ```
 
@@ -134,6 +136,8 @@ Crie uma conta pela tela inicial. O CPF é validado e armazenado cifrado; a API 
 Para abrir a versão local de apresentação neste computador, dê dois cliques em **iniciar-triton.bat** na raiz do projeto. Ela usa o PostgreSQL local `triton_integration_test`, abre `http://localhost:5180` e mantém os dados da demonstração. É necessário que o serviço PostgreSQL esteja em execução. A senha da role fica protegida para o usuário Windows atual em `backend/postgres-test.secret`, ignorado pelo Git; se esse arquivo não existir, o comando pede a senha ao iniciar. Em outro computador ou usuário Windows, prepare o banco de teste e informe a senha localmente.
 
 Login de apresentação: `demo@example.com` / `Triton-Demo-2026!`. Essa conta e seus dados são sintéticos. Documentos e imagens novos ficam em `backend/private_demo_uploads`, fora do Git; arquivos privados de demonstrações anteriores são copiados para essa pasta sem sobrescrever conteúdo diferente. Preserve essa pasta junto com o banco ao fazer backup.
+
+Após clonar, instale as dependências do backend e do front-end pelos comandos anteriores, prepare o banco `triton_integration_test` e rode `validate_postgres_test.ps1` antes de abrir `iniciar-triton.bat`. Selecione **[DEMO] Fazenda Horizonte** para ver o cenário preenchido. O [guia de preparação](docs/preparacao-integracao.md) indica onde retomar INMET, CEMIG e outorga.
 
 Para executar novamente a validação da API em PostgreSQL antes de iniciar, execute na raiz do projeto:
 

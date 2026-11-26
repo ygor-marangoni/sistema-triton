@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
-const options = [{ value: 'open', label: 'Em aberto' }, { value: 'resolved', label: 'Resolvidos' }]
+const statusOptions = [{ value: 'open', label: 'Em aberto' }, { value: 'resolved', label: 'Resolvidos' }]
 
-export default function AlertStatusSelect({ value, onChange }) {
+export default function AlertStatusSelect({ value, onChange, options = statusOptions, label = 'Exibir alertas', listLabel = 'Estado dos alertas' }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const root = useRef(null)
@@ -36,10 +36,10 @@ export default function AlertStatusSelect({ value, onChange }) {
   }
 
   return <div className="alert-filter" ref={root}>
-    <button type="button" role="combobox" className="alert-filter-trigger" aria-label="Exibir alertas" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? `${id}-list` : undefined} aria-activedescendant={open ? `${id}-option-${active}` : undefined} onKeyDown={handleKey} onClick={() => { setActive(index); setOpen((current) => !current) }}>
+    <button type="button" role="combobox" className="alert-filter-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? `${id}-list` : undefined} aria-activedescendant={open ? `${id}-option-${active}` : undefined} onKeyDown={handleKey} onClick={() => { setActive(index); setOpen((current) => !current) }}>
       {options[index].label}<ChevronDown size={16} aria-hidden="true" />
     </button>
-    {open && <ul id={`${id}-list`} role="listbox" aria-label="Estado dos alertas" className="alert-filter-options">
+    {open && <ul id={`${id}-list`} role="listbox" aria-label={listLabel} className="alert-filter-options">
       {options.map((option, optionIndex) => <li key={option.value} id={`${id}-option-${optionIndex}`} role="option" aria-selected={option.value === value} className={optionIndex === active ? 'is-active' : ''} onMouseEnter={() => setActive(optionIndex)} onMouseDown={(event) => event.preventDefault()} onClick={() => selectOption(optionIndex)}><span>{option.label}</span>{option.value === value && <Check size={15} aria-hidden="true" />}</li>)}
     </ul>}
   </div>

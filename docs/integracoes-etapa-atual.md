@@ -1,5 +1,28 @@
 # Integrações — estado verificado em 25/11/2026
 
+## Revisão final de interface e instalação local
+
+- As nove seções foram abertas no navegador em 1366 px e 390 px após rolar a página anterior. Todas abriram com rolagem vertical em zero, sem exceder a largura da janela. Em desktop, foi conferida também a rolagem do menu e a posição da conta no rodapé.
+- Uso hídrico concentra os gráficos. Outorga concentra cadastro, limites e documentos. Foram retirados o cartão sem cálculo de cobrança de água, o rodapé repetido, as ilustrações decorativas do balanço e estilos sem uso.
+- `npm test` passou com 25 testes e `npm run build` concluiu. Uma cópia sem `node_modules` instalou 94 dependências do lockfile com `npm ci --offline --ignore-scripts` e gerou o mesmo build. O script de instalação do esbuild pelo npm retornou `spawn EPERM` neste ambiente, portanto a execução padrão de `npm ci` não foi validada aqui.
+- A cadeia Alembic foi executada desde um esquema vazio até `0011_meter_coordinates` em um esquema temporário dentro de `triton_integration_test`. A revisão e 27 tabelas foram conferidas. No esquema usual do banco de teste, os testes autenticados da API tiveram 30 aprovações e um teste pulado pela conta demo já existir. O banco principal não recebeu migração.
+- O README contém os passos de instalação e o [guia de preparação](preparacao-integracao.md) reúne os passos de validação externa. INMET e ANEEL/CEMIG ainda precisam ser validados com dados oficiais reais. O fluxo de outorga por PDF existe, e o adaptador de consulta ao portal depende da fonte autorizada.
+
+## Auditoria da demonstração e dos gráficos — 26/11/2026
+
+- A aplicação local em `http://localhost:5180` usa a API em `http://localhost:8018`. Para testar o cenário preenchido, selecione **[DEMO] Fazenda Horizonte** com **[DEMO] Reservatório principal** no seletor de reservatórios. A conta demo reúne outorga, hidrômetros, estação e níveis, meteorologia, balanço, tarifa e alerta. Uso hídrico tem um cenário de visualização com barras, lacunas, zero e excesso. Estação / nível oferece uma curva sintética somente para consulta visual.
+- As consultas autenticadas de reservatórios, outorgas, hidrômetros, nível, meteorologia, tarifas, energia, evaporação, alertas e documentos retornaram HTTP 200. A lista de documentos do cenário estava vazia. O histórico de perda residual teve seis meses simulados. A estimativa de energia e os fluxos de integração conservam suas regras de elegibilidade.
+- No navegador, o menu rolou no elemento externo da barra lateral e a área da conta permaneceu no rodapé. Em viewport emulado de 390 px, a página de uso hídrico ficou dentro da largura, o clique abriu o detalhe de 95 m³ com excesso e Escape fechou a indicação. O histórico com seis meses e o seletor de reservatórios também abriram no navegador.
+- Backend: 127 testes passaram com fixtures, incluindo INMET, ANEEL, OCR, permissões e vínculos, sem chamadas externas. Front-end: 25 testes passaram e o build concluiu. O cenário local foi lido pela API já ativa. Esta etapa não executou migrações nem usou Docker.
+- Antes de habilitar as fontes reais, ainda é necessário verificar o ZIP oficial e o mapeamento do INMET, confrontar a resposta ANEEL com uma unidade consumidora CEMIG-D e confirmar órgão, URL autorizada e documento ou consulta de outorga. O fluxo de PDF já existe. A coleta automática de outorgas continua sem adaptador de origem. A validação de PDF digitalizado depende do Tesseract configurado.
+
+## Revisão do painel de outorga — 26/11/2026
+
+- Uso diário, semanal e anual passaram a compartilhar o componente de gráfico e a superfície dos cartões da visão geral. Dias e meses sem dados conservam a lacuna. Os totais semanais representam blocos parciais de até sete dias dentro do mês.
+- `npm test` passou com 24 testes e `npm run build` concluiu. Os testes selecionados de API, INMET, ANEEL, OCR, contratos e vínculos tiveram 59 aprovações. O teste de PDF que precisava de pasta temporária passou em nova execução com diretório dedicado. Foram usados dados sintéticos, sem consultas externas nem nova validação de PostgreSQL.
+- O build foi conferido em `http://localhost:5180`. O login de demonstração, a seleção de propriedade e o estado vazio de Uso hídrico foram conferidos no navegador. O OpenAPI em `http://localhost:8018` expõe sincronização INMET, catálogo CEMIG, documentos e histórico anual. A prévia preenchida abriu com dados sintéticos, mas a captura visual e a checagem móvel ficaram pendentes.
+- A [preparação para integrar as fontes](preparacao-integracao.md) reúne os requisitos para validar um ZIP oficial do INMET, a resposta real da ANEEL e a fonte oficial de outorgas. Para a outorga já existe o fluxo por PDF. A busca automática no portal depende da indicação do órgão, da URL e de um exemplo autorizado.
+
 Este documento substitui os estados antigos da [matriz](matriz-requisitos.md) e do [registro inicial](integracoes-verificacao-2026-11-25.md) quando descreve o código atual. A Entrega 1 define o balanço como **perda residual estimada** e exige entradas do mesmo intervalo. A área média deve corresponder ao reservatório; o KML representa somente o perímetro e não fornece curva cota–volume. O código continua em React/Vite: a Entrega 1 cita Next.js, mas não foi encontrada exigência expressa do professor para migração.
 
 ## Estado das integrações
