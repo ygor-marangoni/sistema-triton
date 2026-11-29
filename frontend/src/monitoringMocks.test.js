@@ -33,7 +33,10 @@ const station = { id: 3, name: 'Régua de teste', reservoir_id: 1, minimum_m: 0,
 const dashboard = { reservoirs: [reservoir], recent_hydrometers: [{ hydrometer: meter, readings: [{ volume_m3: 12, source: 'simulada' }] }], latest_levels: [{ reservoir_id: 1, latest: { level_m: 2, source: 'manual' }, volume_m3: null }] }
 
 test('estados vazios levam ao próximo cadastro adequado', () => {
-  assert.match(render(GrantTab, { outorgas: [], comparisons: [] }), /Cadastrar outorga/)
+  const grantHtml = render(GrantTab, { outorgas: [], comparisons: [] })
+  assert.match(grantHtml, /Cadastrar outorga/)
+  assert.match(grantHtml, /Preencher a partir do PDF da outorga/)
+  assert.match(grantHtml, /Escolher PDF/)
   assert.match(render(HydrometerTab, { meters: [], outorgas: [], dashboard, onAddReservoir: noop }), /Cadastrar hidrômetro/)
   assert.match(render(LevelTab, { propertyId: 1, reservoirs: [], stations: [], onAddReservoir: noop }), /Cadastrar reservatório/)
   assert.match(render(LevelTab, { propertyId: 1, reservoirs: [reservoir], stations: [] }), /Cadastrar estação/)

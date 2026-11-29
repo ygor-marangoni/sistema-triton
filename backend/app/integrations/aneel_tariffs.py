@@ -1,20 +1,69 @@
-"""Read CEMIG application tariffs from ANEEL's public CKAN data API."""
+"""Read CEMIG application tariffs via web scraping of CEMIG's official tariffs page and ANEEL CKAN."""
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from html.parser import HTMLParser
 import re
 import unicodedata
+from zoneinfo import ZoneInfo
 
 import httpx
 
 
 RESOURCE_ID = "fcf2906c-7c32-4b9b-a637-054e7a5234f4"
 API_URL = "https://dadosabertos.aneel.gov.br/api/3/action/datastore_search"
+CEMIG_TARIFFS_URL = "https://www.cemig.com.br/valores-e-tarifas/tarifas-vigentes/"
 SOURCE_URL = f"https://dadosabertos.aneel.gov.br/dataset/tarifas-distribuidoras-energia-eletrica/resource/{RESOURCE_ID}"
 PAGE_SIZE = 1000
 MAX_ROWS = 20000
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+
+
+class _HtmlTableParser(HTMLParser):
+    """Extract all <table> rows and cells (<td>, <th>) matching the web-scrapping/main.py logic."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[list[list[str]]] = []
+        self._in_table = False
+        self._in_row = False
+        self._in_cell = False
+        self._current_table: list[list[str]] = []
+        self._current_row: list[str] = []
+        self._current_cell: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        tag_lower = tag.lower()
+        if tag_lower == "table":
+            self._in_table = True
+            self._current_table = []
+        elif tag_lower == "tr" and self._in_table:
+            self._in_row = True
+            self._current_row = []
+        elif tag_lower in ("td", "th") and self._in_row:
+            self._in_cell = True
+            self._current_cell = []
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in ("td", "th") and self._in_cell:
+            self._in_cell = False
+            text = "".join(self._current_cell).replace("\u200b", "").strip()
+            self._current_row.append(text)
+        elif tag_lower == "tr" and self._in_row:
+            self._in_row = False
+            if any(self._current_row):
+                self._current_table.append(self._current_row)
+        elif tag_lower == "table" and self._in_table:
+            self._in_table = False
+            if self._current_table:
+                self.tables.append(self._current_table)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._current_cell.append(data)
 
 
 class AneelTariffError(ValueError):
@@ -177,6 +226,92 @@ def fetch_cemig_application_rows(*, request_get=None, now: datetime | None = Non
     return {
         "source": "ANEEL — tarifas homologadas das distribuidoras",
         "source_reference": SOURCE_URL,
+        "fetched_at": now.isoformat(),
+        "records": rows,
+    }
+
+
+def parse_cemig_b2_rural_html(html_text: str, *, fetched_at: datetime | None = None) -> list[dict]:
+    """Scrape CEMIG's official tariffs HTML tables and filter exclusively for CEMIG-D · B2 · Rural · Irrigante."""
+    fetched_at = fetched_at or datetime.now(timezone.utc)
+    if fetched_at.tzinfo is None or fetched_at.utcoffset() is None:
+        raise ValueError("fetched_at precisa conter fuso horário")
+
+    local_today = fetched_at.astimezone(ZoneInfo("America/Sao_Paulo")).date()
+    month_start = local_today.replace(day=1)
+    month_end = date(local_today.year, local_today.month, monthrange(local_today.year, local_today.month)[1])
+
+    parser = _HtmlTableParser()
+    parser.feed(html_text or "")
+
+    records: list[dict] = []
+    for table in parser.tables:
+        if len(table) < 2 or not table[0]:
+            continue
+        header_title = table[0][0]
+        norm_title = _normalized(header_title)
+        # Match strictly the standard "B2 – Rural" table (exclude "Geração distribuída" and "Tarifa branca")
+        if not (norm_title.startswith("b2") and "rural" in norm_title and "geracao" not in norm_title and "gd" not in norm_title):
+            continue
+
+        headers = table[0]
+        values_row = table[1]
+        for col_idx in range(1, min(len(headers), len(values_row))):
+            flag_header = headers[col_idx]
+            raw_val = values_row[col_idx]
+            try:
+                rate = _decimal(raw_val)
+            except AneelTariffError:
+                continue
+            if rate <= 0:
+                continue
+            flag_label = flag_header.split("–")[0].split("-")[0].strip() or f"Faixa {col_idx}"
+            records.append({
+                "source_row_id": 200 + col_idx,
+                "distributor": "CEMIG-D",
+                "tariff_class": "B2 · Rural · Irrigante",
+                "modality": f"Convencional · {flag_label}"[:80],
+                "value_brl_kwh": str(rate.quantize(Decimal("0.000001"))),
+                "valid_from": month_start.isoformat(),
+                "valid_until": month_end.isoformat(),
+                "source_reference": CEMIG_TARIFFS_URL,
+                "source_details": {
+                    "table": header_title,
+                    "flag": flag_header,
+                    "unit_row": values_row[0],
+                    "raw_value": raw_val,
+                    "scraped_from": CEMIG_TARIFFS_URL,
+                },
+                "unit_as_published": "R$/kWh",
+                "fetched_at": fetched_at.isoformat(),
+                "price_scope": f"{flag_label} · Tarifa vigente do mês ({month_start.strftime('%m/%Y')})",
+            })
+        if records:
+            break
+
+    if not records:
+        raise AneelTariffError("A tabela 'B2 – Rural' não foi localizada na página de tarifas vigentes da CEMIG.")
+    return records
+
+
+def scrape_cemig_b2_rural_tariffs(*, request_get=None, now: datetime | None = None) -> dict:
+    """Scrape the live CEMIG tariffs page for CEMIG-D · B2 · Rural · Irrigante rates."""
+    now = now or datetime.now(timezone.utc)
+    request_get = request_get or httpx.get
+    response = request_get(
+        CEMIG_TARIFFS_URL,
+        timeout=httpx.Timeout(20.0, connect=5.0),
+        follow_redirects=True,
+    )
+    response.raise_for_status()
+    body = response.content
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise AneelTariffError("A resposta da página da CEMIG excede o limite de segurança.")
+    html_text = body.decode("utf-8", errors="replace")
+    rows = parse_cemig_b2_rural_html(html_text, fetched_at=now)
+    return {
+        "source": "CEMIG — Tarifas vigentes (B2 · Rural · Irrigante)",
+        "source_reference": CEMIG_TARIFFS_URL,
         "fetched_at": now.isoformat(),
         "records": rows,
     }

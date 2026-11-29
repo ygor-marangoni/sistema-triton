@@ -10,6 +10,7 @@ export const documentErrorMessage = (error) => {
   if (error?.response?.status === 404 && detail === 'Not Found') return 'A API em execução não reconhece a rota de documentos. Reinicie a API com o código atual.'
   if (!error?.response) return 'Não foi possível conectar à API. Confira se ela está em execução e tente novamente.'
   if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return detail.map((entry) => entry.msg).join('; ')
   return error?.message || 'Falha ao processar documento.'
 }
 const message = documentErrorMessage

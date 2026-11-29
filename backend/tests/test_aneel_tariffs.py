@@ -3,7 +3,15 @@ from decimal import Decimal
 
 import pytest
 
-from app.integrations.aneel_tariffs import API_URL, RESOURCE_ID, AneelTariffError, fetch_cemig_application_rows, parse_cemig_application_rows
+from app.integrations.aneel_tariffs import (
+    API_URL,
+    CEMIG_TARIFFS_URL,
+    RESOURCE_ID,
+    AneelTariffError,
+    fetch_cemig_application_rows,
+    parse_cemig_application_rows,
+    parse_cemig_b2_rural_html,
+)
 
 
 def synthetic_aneel_row(**changes):
@@ -85,3 +93,46 @@ def test_synthetic_ckan_response_uses_paged_official_resource_contract_without_n
     assert calls[0][1]["resource_id"] == RESOURCE_ID
     assert calls[0][1]["q"] == "CEMIG"
     assert result["records"][0]["value_brl_kwh"] == "0.800000"
+
+
+def test_parse_cemig_b2_rural_html_filters_only_b2_rural_and_sets_current_month_validity():
+    sample_html = """
+    <html><body>
+      <table>
+        <tr><th>B1- Residencial Normal</th><th>Bandeira verde – consumo R$/kWh</th></tr>
+        <tr><td>Residencial Normal (Consumo R$/kWh)</td><td>0,90329</td></tr>
+      </table>
+      <table>
+        <tr>
+          <th>B2 – Rural</th>
+          <th>Bandeira verde – consumo R$/kWh</th>
+          <th>Bandeira amarela – consumo R$/kWh</th>
+          <th>Bandeira vermelha 1 – consumo R$/kWh</th>
+          <th>Bandeira vermelha 2 – consumo R$/kWh</th>
+        </tr>
+        <tr>
+          <td>R$/1000 KWh</td>
+          <td>0,90329</td>
+          <td>0,922140</td>
+          <td>0,947920</td>
+          <td>0,982060</td>
+        </tr>
+      </table>
+      <table>
+        <tr><th>B2 Geração distribuída – Rural</th><th>Bandeira verde – consumo R$/kWh</th></tr>
+        <tr><td>R$/1000 KWh</td><td>0,62352</td></tr>
+      </table>
+    </body></html>
+    """
+    fetched_at = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)
+    rows = parse_cemig_b2_rural_html(sample_html, fetched_at=fetched_at)
+    assert len(rows) == 4
+    assert all(r["distributor"] == "CEMIG-D" for r in rows)
+    assert all(r["tariff_class"] == "B2 · Rural · Irrigante" for r in rows)
+    assert all(r["valid_from"] == "2026-11-01" and r["valid_until"] == "2026-11-30" for r in rows)
+    assert all(r["source_reference"] == CEMIG_TARIFFS_URL for r in rows)
+    assert rows[0]["modality"] == "Convencional · Bandeira verde"
+    assert Decimal(rows[0]["value_brl_kwh"]) == Decimal("0.903290")
+    assert Decimal(rows[1]["value_brl_kwh"]) == Decimal("0.922140")
+    assert Decimal(rows[2]["value_brl_kwh"]) == Decimal("0.947920")
+    assert Decimal(rows[3]["value_brl_kwh"]) == Decimal("0.982060")

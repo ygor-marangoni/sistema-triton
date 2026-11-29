@@ -22,7 +22,7 @@ def ensure_demo_database(db, settings):
         raise SystemExit("A carga de demonstração só é permitida em ambiente local/de desenvolvimento.")
     url = make_url(settings.database_url)
     if (url.get_backend_name() != "postgresql" or url.host not in {"localhost", "127.0.0.1", "::1"}
-            or url.database not in {"triton_demo", "triton_integration_test"}):
+            or url.database not in {"triton", "triton_demo", "triton_integration_test"}):
         raise SystemExit("Carga recusada: use exclusivamente um banco local triton_demo ou triton_integration_test.")
     if db.execute(text("SELECT current_database()")).scalar_one() != url.database:
         raise SystemExit("Carga recusada: o servidor retornou um banco diferente do configurado.")
@@ -37,6 +37,10 @@ def main():
         ensure_demo_database(db, settings)
         if db.query(User).filter_by(email=DEMO_EMAIL).first():
             print(f"Conta de demonstração já existe ({DEMO_EMAIL}); nada foi alterado.")
+            if "--with-ufu" in sys.argv:
+                owner = db.query(User).filter_by(email=DEMO_EMAIL).first()
+                from scripts.seed_ufu_demo import seed_ufu_property_data
+                seed_ufu_property_data(db, owner)
             return
         # CPF usado somente pela conta sintética, sem alterar usuários existentes.
         cpf = next((value for value in ("12345678909", "11144477735", "52998224725") if not db.query(User.id).filter_by(cpf_fingerprint=_cpf_fingerprint(value)).first()), None)
@@ -61,6 +65,11 @@ def main():
         db.add(EnergyTariff(property_id=prop.id, distributor="Tarifa demonstrativa", tariff_class="Rural (exemplo)", modality="Convencional", value_brl_kwh=Decimal("0.650000"), valid_from=date(this_year, 1, 1), source="manual"))
         db.add(Alert(property_id=prop.id, fingerprint=f"demo:exemplo:{prop.id}", origin="demonstração", rule="Alerta de demonstração", details={"message": "Registro fictício para testar a visualização de alertas."}, occurred_at=now, severity="warning", status="open"))
         db.commit()
+
+        if "--with-ufu" in sys.argv:
+            from scripts.seed_ufu_demo import seed_ufu_property_data
+            seed_ufu_property_data(db, owner)
+
         print("Dados sintéticos criados. Acesso local:")
         print(f"  e-mail: {DEMO_EMAIL}\n  senha: {DEMO_PASSWORD}")
         print("Tarifa fictícia para demonstração; não representa tarifa vigente.")
