@@ -877,3 +877,45 @@ def test_unconfigured_inmet_sync_is_recorded_as_failure_without_fake_observation
     weather = client.get(f"/properties/{prop['id']}/meteorology").json()
     assert weather["recent_observations"] == []
     assert weather["last_collection"]["status"] == "failed"
+
+
+def test_create_outorga_links_uploaded_permit_document(client, monkeypatch, tmp_path):
+    from pypdf import PdfWriter
+    monkeypatch.setattr(main_module.settings, "media_storage_directory", str(tmp_path))
+    assert client.post("/auth/login", json={"email": "a@example.com", "password": "Senha-Segura-123!"}).status_code == 200
+    prop = client.post("/properties", json={"name": "Fazenda Outorga Doc", "cep": "38500-000", "city": "Monte Carmelo", "state": "MG"}).json()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    buf = BytesIO()
+    writer.write(buf)
+    uploaded = client.post(
+        f"/properties/{prop['id']}/permit-documents",
+        files={"file": ("outorga-teste.pdf", buf.getvalue(), "application/pdf")},
+    )
+    assert uploaded.status_code == 201
+    doc_id = uploaded.json()["id"]
+    assert uploaded.json()["outorga_id"] is None
+
+    demands = [
+        {"month": m, "max_flow_m3_h": "1050", "daily_hours": "8", "authorized_days": 10, "monthly_volume_m3": "84000"}
+        for m in range(1, 13)
+    ]
+    created = client.post("/outorgas", json={
+        "property_id": prop["id"],
+        "document_id": doc_id,
+        "name": "Outorga Nº 1675 - UHE Três Marias",
+        "permit_number": "1675",
+        "issued_on": "2026-11-03",
+        "valid_from": "2026-11-03",
+        "valid_until": "2036-11-03",
+        "water_body": "UHE Três Marias",
+        "municipality": "Morada Nova de Minas",
+        "coordinates_gms": "S 18° 51' 5.00'', W 45° 16' 52.00''",
+        "state": "MG",
+        "irrigated_area_ha": "321",
+        "demands": demands,
+    })
+    assert created.status_code == 201
+    outorga_id = created.json()["id"]
+    docs = client.get(f"/properties/{prop['id']}/permit-documents").json()
+    assert len(docs) == 1 and docs[0]["id"] == doc_id and docs[0]["outorga_id"] == outorga_id

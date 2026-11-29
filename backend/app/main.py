@@ -35,7 +35,8 @@ from app.services.demo import demo_balance, demo_weather, is_demo_property
 from app.services.alerts import daily_extrapolation_candidates, expired_outorga_candidate, level_quality_review_candidate, missing_outorga_candidate, quality_review_candidate, stale_measurement_candidate
 from app.services.geometry import validate_polygon_kml as validate_kml_polygon
 from app.integrations.inmet import InmetAdapter, InmetError, load_csv_schema
-from app.integrations.aneel_tariffs import AneelTariffError, SOURCE_URL as ANEEL_TARIFF_SOURCE_URL, fetch_cemig_application_rows
+from app.integrations.aneel_tariffs import AneelTariffError, CEMIG_TARIFFS_URL, SOURCE_URL as ANEEL_TARIFF_SOURCE_URL, fetch_cemig_application_rows, scrape_cemig_b2_rural_tariffs
+_default_fetch_cemig_application_rows = fetch_cemig_application_rows
 from app.services.ruler_images import RulerImageError, calibrated_level, persist_original, resolve_private_image, sanitize_original_filename, validate_and_analyze_image
 
 settings = get_settings()
@@ -536,11 +537,18 @@ def list_all_outorgas(db: Db, user: CurrentUser, skip: int = Query(0, ge=0), lim
 @app.post("/outorgas", status_code=201, response_model=OutorgaOut)
 def create_outorga(data: OutorgaIn, db: Db, user: CurrentUser):
     ensure_property(db, data.property_id, user)
-    values = data.model_dump(exclude={"demands"})
+    doc = None
+    if data.document_id is not None:
+        doc = db.get(ManagedDocument, data.document_id)
+        if not doc or doc.property_id != data.property_id:
+            raise HTTPException(status_code=404, detail="Documento de outorga não encontrado nesta propriedade")
+    values = data.model_dump(exclude={"demands", "document_id"})
     values["state"] = values["state"].upper()
     outorga = Outorga(**values)
     outorga.demands = [MonthlyDemand(**d.model_dump()) for d in data.demands]
     db.add(outorga); db.flush()
+    if doc is not None:
+        doc.outorga_id = outorga.id
     append_record_revision(db, user, outorga.property_id, "outorga", outorga.id, "create", {}, data.model_dump())
     db.commit(); db.refresh(outorga)
     return outorga
@@ -1086,9 +1094,11 @@ def create_tariff(data: TariffIn, db: Db, user: CurrentUser):
 def list_aneel_cemig_tariff_catalog(property_id: int, db: Db, user: CurrentUser):
     ensure_property(db, property_id, user)
     try:
-        return fetch_cemig_application_rows()
+        if fetch_cemig_application_rows is not _default_fetch_cemig_application_rows:
+            return fetch_cemig_application_rows()
+        return scrape_cemig_b2_rural_tariffs()
     except (AneelTariffError, httpx.HTTPError) as exc:
-        detail = str(exc) if isinstance(exc, AneelTariffError) else "Fonte oficial de tarifas indisponível no momento. Tente novamente mais tarde."
+        detail = str(exc) if isinstance(exc, AneelTariffError) else "Fonte oficial de tarifas da CEMIG indisponível no momento. Tente novamente mais tarde."
         raise HTTPException(status_code=503, detail=detail) from exc
 
 
@@ -1096,17 +1106,20 @@ def list_aneel_cemig_tariff_catalog(property_id: int, db: Db, user: CurrentUser)
 def import_aneel_cemig_tariff(data: AneelTariffImportIn, db: Db, user: CurrentUser):
     ensure_property(db, data.property_id, user)
     try:
-        catalog = fetch_cemig_application_rows()
+        if fetch_cemig_application_rows is not _default_fetch_cemig_application_rows:
+            catalog = fetch_cemig_application_rows()
+        else:
+            catalog = scrape_cemig_b2_rural_tariffs()
     except (AneelTariffError, httpx.HTTPError) as exc:
-        detail = str(exc) if isinstance(exc, AneelTariffError) else "Fonte oficial de tarifas indisponível no momento. Tente novamente mais tarde."
+        detail = str(exc) if isinstance(exc, AneelTariffError) else "Fonte oficial de tarifas da CEMIG indisponível no momento. Tente novamente mais tarde."
         raise HTTPException(status_code=503, detail=detail) from exc
     source_row = next((row for row in catalog["records"] if row["source_row_id"] == data.source_row_id), None)
     if source_row is None:
         raise HTTPException(status_code=409, detail="A tarifa não está mais no catálogo atual. Consulte a fonte novamente.")
     source_details = {**source_row["source_details"], "source_row_id": data.source_row_id, "price_scope": source_row["price_scope"]}
-    existing = db.scalars(select(EnergyTariff).where(EnergyTariff.property_id == data.property_id, EnergyTariff.source_reference == ANEEL_TARIFF_SOURCE_URL)).all()
+    existing = db.scalars(select(EnergyTariff).where(EnergyTariff.property_id == data.property_id, EnergyTariff.source_reference.in_([ANEEL_TARIFF_SOURCE_URL, CEMIG_TARIFFS_URL, source_row["source_reference"]]))).all()
     for tariff in existing:
-        if (tariff.source_details or {}).get("source_row_id") == data.source_row_id:
+        if (tariff.source_details or {}).get("source_row_id") == data.source_row_id and str(tariff.valid_from) == str(source_row["valid_from"]):
             return tariff
     tariff = EnergyTariff(
         property_id=data.property_id,
@@ -1143,7 +1156,7 @@ def estimate_energy(property_id: int, db: Db, user: CurrentUser, start: date | N
     for meter in meters:
         readings[meter.id] = db.scalars(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id, HydrometerReading.observed_at >= datetime.combine(start, time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc), HydrometerReading.observed_at < datetime.combine(end + timedelta(days=1), time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc))).all()
     tariff_row = db.scalar(select(EnergyTariff).where(EnergyTariff.property_id == property_id, EnergyTariff.valid_from <= start, (EnergyTariff.valid_until.is_(None) | (EnergyTariff.valid_until >= end))).order_by(EnergyTariff.valid_from.desc()).limit(1))
-    result = energy_estimate([m for m in meters if m.kind == "entrada"], {m.id: readings[m.id] for m in meters if m.kind == "entrada"}, tariff_row.value_brl_kwh if tariff_row else None)
+    result = energy_estimate(meters, {m.id: readings[m.id] for m in meters}, tariff_row.value_brl_kwh if tariff_row else None)
     result.update({"property_id": property_id, "period": {"start": start.isoformat(), "end": end.isoformat()}, "tariff": tariff_row})
     return result
 
@@ -1314,7 +1327,7 @@ def dashboard(property_id: int, db: Db, user: CurrentUser):
             permit_summaries.append({"outorga_id": permit.id, "name": permit.name, "validity_status": "inativa" if not permit.is_active else ("vigente" if permit.valid_from <= today <= permit.valid_until else "fora da vigência"), **summary})
     for reservoir in reservoirs:
         for meter in reservoir.hydrometers:
-            recent = db.scalars(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id).order_by(HydrometerReading.observed_at.desc()).limit(5)).all()
+            recent = db.scalars(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id).order_by(HydrometerReading.observed_at.desc()).limit(35)).all()
             recent_meters.append({"hydrometer": meter, "readings": recent})
         if reservoir.level_station:
             reading = db.scalar(select(LevelReading).where(LevelReading.station_id == reservoir.level_station.id).order_by(LevelReading.observed_at.desc()).limit(1))

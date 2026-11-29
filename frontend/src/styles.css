@@ -1930,3 +1930,60 @@ td { padding-top: 13px; padding-bottom: 13px; }
   .mobile-navigation .mobile-nav-scroll button { min-height: 48px; padding: 10px 13px; border-radius: 0; border-bottom: 2px solid transparent; background: transparent; }
   .mobile-navigation .mobile-nav-scroll button.active { border-bottom-color: #08786e; background: transparent; color: #075e56; }
 }
+
+/* Split two-column reservoir registration with interactive perimeter map. */
+.reservoir-page-split { overflow: hidden; }
+.reservoir-split-layout { display: grid; grid-template-columns: minmax(420px, .92fr) minmax(0, 1.08fr); flex: 1; height: 100%; min-height: 0; }
+.reservoir-split-left { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 8px 0 24px; border-right: 1px solid #dce9e3; background: #fff; }
+.reservoir-split-left .reservoir-modal-header { width: min(560px, 100%); padding: clamp(16px, 3vh, 28px) 16px 14px; text-align: left; }
+.reservoir-split-left .reservoir-modal-art { margin: 0 0 6px; width: 56px; height: 50px; }
+.reservoir-split-left .reservoir-modal-form { width: min(560px, 100%); }
+.reservoir-split-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 20px; background: #f5f9f7; }
+.reservoir-map-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; border: 1px solid #dce9e3; border-radius: 18px; background: #fff; }
+.reservoir-map-toolbar { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #e6efe9; background: #fbfdfc; }
+.reservoir-map-title { display: grid; gap: 4px; min-width: 0; }
+.reservoir-map-badge { display: inline-flex; align-items: center; gap: 6px; color: #08786e; font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.reservoir-map-title strong { color: #164b40; font-size: .96rem; }
+.reservoir-map-title small { color: #687f74; font-size: .77rem; line-height: 1.45; }
+.reservoir-map-actions { display: flex; align-items: center; gap: 8px; }
+.reservoir-map-actions .small-button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 11px; }
+.reservoir-map-canvas-wrap { position: relative; flex: 1; min-height: 320px; background: #e8f1ed; }
+.reservoir-map-canvas { width: 100%; height: 100%; cursor: crosshair; }
+.reservoir-map-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 20px; border-top: 1px solid #e6efe9; background: #fbfdfc; color: #5b7569; font-size: .77rem; }
+.reservoir-map-loading { display: flex; flex: 1; align-items: center; justify-content: center; gap: 10px; border: 1px solid #dce9e3; border-radius: 18px; background: #fff; color: #687f74; font-size: .85rem; }
+.reservoir-vertex-marker { background: transparent; border: 0; }
+.reservoir-vertex-dot { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid #fff; border-radius: 50%; background: #08786e; color: #fff; box-shadow: 0 2px 6px rgba(16, 56, 46, .32); font: 700 .7rem 'Fustat', Arial, sans-serif; cursor: grab; }
+.reservoir-vertex-dot:hover { background: #065f57; transform: scale(1.08); }
+@media (max-width: 980px) {
+  .reservoir-page-split { height: auto; min-height: 100dvh; overflow-y: auto; }
+  .reservoir-split-layout { grid-template-columns: 1fr; height: auto; }
+  .reservoir-split-left { padding: 0 16px; border-right: 0; border-bottom: 1px solid #dce9e3; }
+  .reservoir-split-right { min-height: 460px; padding: 16px; }
+}
+
+/* Single energy estimate card and 4 tariff flag cards section. */
+.energy-page .energy-kpis.energy-kpis-single { grid-template-columns: minmax(0, 1fr); }
+.energy-page .energy-kpis.energy-kpis-single .energy-kpi { min-height: 0; padding: 26px 28px; border-right: 0; }
+.energy-page .energy-kpis.energy-kpis-single .energy-kpi strong { font-size: 1.55rem; }
+.energy-flags-section { display: grid; gap: 16px; }
+.energy-flags-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.energy-flag-card { display: grid; gap: 16px; padding: 22px 24px; border: 1px solid #dce9e3; border-radius: 16px; background: #fff; }
+.energy-flag-header { display: flex; align-items: center; gap: 9px; }
+.energy-flag-header .metric-label { color: #365a4e; font-size: .72rem; letter-spacing: .05em; }
+.energy-flag-dot { width: 10px; height: 10px; flex: 0 0 10px; border-radius: 50%; background: #22946e; }
+.energy-flag-dot.is-green { background: #22946e; box-shadow: 0 0 0 3px #e5f6ef; }
+.energy-flag-dot.is-yellow { background: #d69e17; box-shadow: 0 0 0 3px #fdf5df; }
+.energy-flag-dot.is-red-1 { background: #d9644a; box-shadow: 0 0 0 3px #fceee9; }
+.energy-flag-dot.is-red-2 { background: #b82e2e; box-shadow: 0 0 0 3px #fbe8e8; }
+.energy-flag-cost { display: grid; gap: 5px; }
+.energy-flag-cost strong { color: #174b40; font: 700 1.32rem/1.2 'Fustat', Arial, sans-serif; }
+.energy-flag-cost small { color: #73887e; font-size: .75rem; }
+.energy-flag-rate { display: grid; gap: 4px; padding-top: 13px; border-top: 1px solid #ebf2ee; }
+.energy-flag-rate span { color: #788e84; font-size: .71rem; }
+.energy-flag-rate b { color: #244f44; font: 700 .88rem/1.35 'Fustat', Arial, sans-serif; }
+@media (max-width: 1100px) {
+  .energy-flags-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .energy-flags-grid { grid-template-columns: 1fr; }
+}

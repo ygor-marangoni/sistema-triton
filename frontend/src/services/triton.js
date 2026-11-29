@@ -80,7 +80,7 @@ export const waterService = {
   reviewRainfall: (id, data) => api.post(`/meteorological-observations/${id}/review`, data),
   balanceHistory: (propertyId, year) => api.get(`/properties/${propertyId}/water-balance/monthly`, { params: { year } }),
   permitDocuments: (propertyId, params = {}) => api.get(`/properties/${propertyId}/permit-documents`, { params }),
-  uploadPermitDocument: (propertyId, file) => { const form = new FormData(); form.append('file', file); return api.post(`/properties/${propertyId}/permit-documents`, form) },
+  uploadPermitDocument: (propertyId, file) => { const form = new FormData(); form.append('file', file); return api.post(`/properties/${propertyId}/permit-documents`, form, { headers: { 'Content-Type': undefined } }) },
   permitDocumentFile: (id) => api.get(`/permit-documents/${id}/file`, { responseType: 'blob' }),
   reviewPermitDocument: (id, data) => api.post(`/permit-documents/${id}/review`, data),
   extractPermitField: (id, data) => api.post(`/permit-documents/${id}/extract`, data),

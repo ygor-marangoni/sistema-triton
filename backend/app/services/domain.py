@@ -199,21 +199,26 @@ def energy_estimate(hydrometers, readings, tariff: Decimal | None) -> dict:
     total_kwh = Decimal(0)
     rows = []
     for meter in hydrometers:
-        if meter.rated_power_kw is None:
+        power_kw = meter.rated_power_kw
+        if power_kw is None and getattr(meter, "rated_power_cv", None) is not None:
+            power_kw = (Decimal(meter.rated_power_cv) * Decimal("0.73549875")).quantize(Decimal("0.001"))
+        if power_kw is None:
             rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "potência elétrica de entrada em kW não cadastrada", "kwh": None, "hours": None, "reading_count": 0})
             continue
         meter_readings = readings.get(meter.id, [])
-        if not meter_readings or any(r.volume_m3 is None or getattr(r, "quality", "").startswith(("pendente", "inconsistente", "inconclusiva", "linha de base")) or r.flow_m3_h is None or Decimal(r.flow_m3_h) <= 0 or Decimal(r.volume_m3) <= 0 for r in meter_readings):
+        if not meter_readings or any(r.volume_m3 is None or getattr(r, "quality", "").startswith(("pendente", "inconsistente", "inconclusiva", "linha de base")) or (Decimal(r.volume_m3) > 0 and (r.flow_m3_h is None or Decimal(r.flow_m3_h) <= 0)) or Decimal(r.volume_m3) < 0 for r in meter_readings):
             rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "dados insuficientes: leituras positivas com vazão média são necessárias para inferir horas", "kwh": None, "hours": None, "reading_count": len(meter_readings)})
             continue
         hrs = Decimal(0)
         volume = Decimal(0)
         for reading in meter_readings:
-            hrs += Decimal(reading.volume_m3) / Decimal(reading.flow_m3_h)
-            volume += Decimal(reading.volume_m3)
-        kwh = Decimal(meter.rated_power_kw) * hrs
+            vol = Decimal(reading.volume_m3)
+            if vol > 0:
+                hrs += vol / Decimal(reading.flow_m3_h)
+                volume += vol
+        kwh = Decimal(power_kw) * hrs
         total_kwh += kwh
-        rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "estimativa; tempo inferido como volume ÷ vazão média", "hours": hrs, "volume_m3": volume, "kwh": kwh, "power_kw": meter.rated_power_kw, "reading_count": len(meter_readings)})
+        rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "estimativa; tempo inferido como volume ÷ vazão média", "hours": hrs, "volume_m3": volume, "kwh": kwh, "power_kw": power_kw, "reading_count": len(meter_readings)})
     complete_rows = bool(rows) and all(r["kwh"] is not None for r in rows)
     return {"energy_kwh": total_kwh if complete_rows else None, "tariff_brl_kwh": tariff, "estimated_cost_brl": total_kwh * tariff if tariff is not None and complete_rows else None, "status": "estimativa" if tariff is not None and complete_rows else "dados insuficientes", "coverage": "incompleta; leituras existentes não comprovam todas as horas de operação", "premises": "Potência elétrica nominal × horas estimadas (volume ÷ vazão média). Sem rendimento ou fator de carga aplicados; informe apenas bombas elétricas de entrada e confira a cobertura do período.", "pumps": rows}
 

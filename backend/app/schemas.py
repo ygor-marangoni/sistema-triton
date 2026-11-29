@@ -173,6 +173,7 @@ class DemandIn(BaseModel):
 
 class OutorgaIn(BaseModel):
     property_id: int
+    document_id: int | None = None
     name: str = Field(min_length=2, max_length=160)
     permit_number: str = Field(min_length=1, max_length=100)
     issued_on: date
