@@ -82,6 +82,7 @@
 .integration-status.is-pending { border-color: #f2e7cb; background: #fcf7e9; color: #8b6d25; }
 .integration-panel .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 41px; white-space: nowrap; }
 .integration-upload { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 0 0; padding: 16px 0; border-top: 1px solid #edf2ef; border-bottom: 1px solid #edf2ef; }
+.permit-inline-upload { margin: 0; padding: 14px 16px; border: 1px solid #dce9e3; border-radius: 12px; background: #f9fcfa; }
 .integration-upload-copy { display: grid; gap: 4px; min-width: 0; }
 .integration-upload-copy strong, .integration-row-main strong, .integration-record-heading strong { color: #284d40; font-size: .84rem; line-height: 1.35; overflow-wrap: anywhere; }
 .integration-upload-copy span, .integration-row-main small, .integration-record-heading small { display: block; color: #788c81; font-size: .73rem; line-height: 1.45; }
