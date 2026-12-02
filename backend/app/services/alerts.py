@@ -63,7 +63,7 @@ def daily_extrapolation_candidates(outorga, demand, readings, year: int, month: 
         candidates.append({
             "fingerprint": f"outorga-extrapolation:{outorga.id}:{day['date']}",
             "origin": "outorga",
-            "rule": "Extrapolação diária da cota" if day["status"] != "dia de operação excedente" else "Dias de operação autorizados excedidos",
+            "rule": "Extrapolação diária da cota",
             "severity": "critical",
             "details": {
                 "outorga_id": outorga.id,
@@ -75,6 +75,22 @@ def daily_extrapolation_candidates(outorga, demand, readings, year: int, month: 
                 "operating_days_used": summary["operating_days_used"],
                 "operating_days_authorized": summary["operating_days_authorized"],
                 "message": "A sobra de outros dias não compensa este excesso; verifique o registro e as condições da outorga.",
+            },
+        })
+    if summary["authorized_operating_days_exceeded"]:
+        candidates.append({
+            "fingerprint": f"outorga-authorized-days:{outorga.id}:{year:04d}-{month:02d}",
+            "origin": "outorga",
+            "rule": "Quantidade mensal de dias autorizados excedida",
+            "severity": "critical",
+            "details": {
+                "outorga_id": outorga.id,
+                "outorga_name": outorga.name,
+                "operating_date": None,
+                "operating_days_used": summary["operating_days_used"],
+                "operating_days_authorized": summary["operating_days_authorized"],
+                "authorized_dates_known": False,
+                "message": "A quantidade de dias com captação excede a demanda mensal. A outorga não informa datas específicas, portanto o alerta não atribui a irregularidade a um dia individual.",
             },
         })
     return candidates

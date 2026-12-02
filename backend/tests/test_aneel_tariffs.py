@@ -95,7 +95,7 @@ def test_synthetic_ckan_response_uses_paged_official_resource_contract_without_n
     assert result["records"][0]["value_brl_kwh"] == "0.800000"
 
 
-def test_parse_cemig_b2_rural_html_filters_only_b2_rural_and_sets_current_month_validity():
+def test_parse_cemig_b2_rural_preserves_unit_conflict_and_does_not_invent_validity():
     sample_html = """
     <html><body>
       <table>
@@ -128,11 +128,13 @@ def test_parse_cemig_b2_rural_html_filters_only_b2_rural_and_sets_current_month_
     rows = parse_cemig_b2_rural_html(sample_html, fetched_at=fetched_at)
     assert len(rows) == 4
     assert all(r["distributor"] == "CEMIG-D" for r in rows)
-    assert all(r["tariff_class"] == "B2 · Rural · Irrigante" for r in rows)
-    assert all(r["valid_from"] == "2026-11-01" and r["valid_until"] == "2026-11-30" for r in rows)
+    assert all(r["tariff_class"] == "B2 Rural (tarifa-base)" for r in rows)
+    assert all(r["valid_from"] is None and r["valid_until"] is None for r in rows)
+    assert all(r["unit_as_published"] == "R$/1000 KWh" for r in rows)
+    assert all(r["unit_conflict"] and not r["import_allowed"] for r in rows)
     assert all(r["source_reference"] == CEMIG_TARIFFS_URL for r in rows)
-    assert rows[0]["modality"] == "Convencional · Bandeira verde"
-    assert Decimal(rows[0]["value_brl_kwh"]) == Decimal("0.903290")
-    assert Decimal(rows[1]["value_brl_kwh"]) == Decimal("0.922140")
-    assert Decimal(rows[2]["value_brl_kwh"]) == Decimal("0.947920")
-    assert Decimal(rows[3]["value_brl_kwh"]) == Decimal("0.982060")
+    assert rows[0]["modality"].endswith("Bandeira verde")
+    assert all(row["value_brl_kwh"] is None for row in rows)
+    assert [Decimal(row["published_value"]) for row in rows] == [
+        Decimal("0.903290"), Decimal("0.922140"), Decimal("0.947920"), Decimal("0.982060")
+    ]

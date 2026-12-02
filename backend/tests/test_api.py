@@ -919,3 +919,22 @@ def test_create_outorga_links_uploaded_permit_document(client, monkeypatch, tmp_
     outorga_id = created.json()["id"]
     docs = client.get(f"/properties/{prop['id']}/permit-documents").json()
     assert len(docs) == 1 and docs[0]["id"] == doc_id and docs[0]["outorga_id"] == outorga_id
+
+
+def test_cemig_catalog_with_unit_conflict_cannot_be_imported(client, monkeypatch):
+    from app.integrations.aneel_tariffs import CEMIG_TARIFFS_URL
+    client.post("/auth/login", json={"email": "a@example.com", "password": "Senha-Segura-123!"})
+    prop = client.post("/properties", json={"name": "Fazenda fonte sint?tica", "cep": "38500-000", "city": "Monte Carmelo", "state": "MG"}).json()
+    catalog = {"source": "fixture sint?tica", "source_reference": CEMIG_TARIFFS_URL,
+               "fetched_at": "2026-11-29T00:00:00+00:00", "records": [{
+                   "source_row_id": 201, "distributor": "CEMIG-D", "tariff_class": "B2 Rural (tarifa-base)",
+                   "modality": "Convencional - Bandeira verde", "value_brl_kwh": "0.903290",
+                   "valid_from": None, "valid_until": None, "source_reference": CEMIG_TARIFFS_URL,
+                   "source_details": {"unit_row": "R$/1000 KWh", "header_unit": "R$/kWh"},
+                   "unit_as_published": "R$/1000 KWh", "unit_conflict": True,
+                   "import_allowed": False, "fetched_at": "2026-11-29T00:00:00+00:00",
+                   "price_scope": "fixture sint?tica"}]}
+    monkeypatch.setattr(main_module, "scrape_cemig_b2_rural_tariffs", lambda: catalog)
+    response = client.post("/energy/tariffs/aneel/cemig/import", json={"property_id": prop["id"], "source_row_id": 201})
+    assert response.status_code == 409
+    assert client.get(f"/energy/tariffs/{prop['id']}").json() == []

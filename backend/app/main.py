@@ -677,10 +677,12 @@ def readings_for_outorga_period(db, property_id, outorga_id, start, end):
                 continue
             result.append(SimpleNamespace(id=row.id, external_id=row.external_id,
                 observed_at=observed, interval_start_at=interval_start, created_at=_aware_utc(row.created_at),
-                volume_m3=row.volume_m3, flow_m3_h=row.flow_m3_h, hydrometer_id=meter.id, unit=row.unit, quality=row.quality, source=row.source,
+                volume_m3=row.volume_m3, flow_m3_h=row.flow_m3_h, hydrometer_id=meter.id, unit=row.unit,
                 outorga_link_id=link.id if link else None,
                 resolved_outorga_id=resolved_id,
-                outorga_link_status="confirmado" if link else link_status))
+                outorga_link_status="confirmado" if link else link_status,
+                source="simulada" if meter.is_demo else row.source,
+                quality="synthetic_demo" if meter.is_demo else row.quality))
     return result
 
 
@@ -703,7 +705,7 @@ def annual_outorga_usage(outorga_id: int, db: Db, user: CurrentUser, year: int =
             months.append({"month": month, "measured_volume_m3": None, "monthly_reference_limit_m3": None, "status": "limite não cadastrado", "coverage": "incompleto"})
             continue
         comparison = compare_month(outorga, demand, readings, year, month)
-        months.append({key: comparison[key] for key in ("month", "measured_volume_m3", "monthly_reference_limit_m3", "status", "coverage", "missing_days", "pending_readings")})
+        months.append({key: comparison[key] for key in ("month", "measured_volume_m3", "daily_assigned_volume_m3", "unassigned_cross_day_volume_m3", "unassigned_cross_day_interval_count", "reconciliation_difference_m3", "monthly_reference_limit_m3", "daily_reference_limit_m3", "operating_days_used", "operating_days_authorized", "authorized_operating_days_exceeded", "authorized_days_schedule_known", "status", "coverage", "period_start_date", "period_end_date", "days_with_reading", "expected_reading_days", "missing_days", "pending_readings")})
     return {"outorga_id": outorga.id, "year": year, "months": months, "coverage": "incompleto", "unit": "m³"}
 
 
@@ -1117,6 +1119,8 @@ def import_aneel_cemig_tariff(data: AneelTariffImportIn, db: Db, user: CurrentUs
     if source_row is None:
         raise HTTPException(status_code=409, detail="A tarifa não está mais no catálogo atual. Consulte a fonte novamente.")
     source_details = {**source_row["source_details"], "source_row_id": data.source_row_id, "price_scope": source_row["price_scope"]}
+    if source_row.get("import_allowed") is False or not source_row.get("valid_from"):
+        raise HTTPException(status_code=409, detail="Fonte sem unidade ou vigencia confirmada; tarifa nao cadastrada.")
     existing = db.scalars(select(EnergyTariff).where(EnergyTariff.property_id == data.property_id, EnergyTariff.source_reference.in_([ANEEL_TARIFF_SOURCE_URL, CEMIG_TARIFFS_URL, source_row["source_reference"]]))).all()
     for tariff in existing:
         if (tariff.source_details or {}).get("source_row_id") == data.source_row_id and str(tariff.valid_from) == str(source_row["valid_from"]):
@@ -1148,16 +1152,28 @@ def list_tariffs(property_id: int, db: Db, user: CurrentUser):
 
 @app.get("/energy/estimate/{property_id}")
 def estimate_energy(property_id: int, db: Db, user: CurrentUser, start: date | None = None, end: date | None = None):
-    ensure_property(db, property_id, user)
+    prop = ensure_property(db, property_id, user)
+    demo_property = is_demo_property(settings, user, prop)
     today = datetime.now(ZoneInfo("America/Sao_Paulo")).date(); start = start or today.replace(day=1); end = end or today
     if end < start: raise HTTPException(status_code=422, detail="Intervalo inválido")
-    meters = list(db.scalars(select(Hydrometer).join(Reservoir).where(Reservoir.property_id == property_id).order_by(Hydrometer.id)))
+    period_start = datetime.combine(start, time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc)
+    period_end = datetime.combine(end + timedelta(days=1), time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc)
+    meters = list(db.scalars(select(Hydrometer).join(Reservoir).where(
+        Reservoir.property_id == property_id, Hydrometer.kind == "entrada", Hydrometer.is_active.is_(True)
+    ).order_by(Hydrometer.id)))
     readings = {}
     for meter in meters:
-        readings[meter.id] = db.scalars(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id, HydrometerReading.observed_at >= datetime.combine(start, time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc), HydrometerReading.observed_at < datetime.combine(end + timedelta(days=1), time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc))).all()
-    tariff_row = db.scalar(select(EnergyTariff).where(EnergyTariff.property_id == property_id, EnergyTariff.valid_from <= start, (EnergyTariff.valid_until.is_(None) | (EnergyTariff.valid_until >= end))).order_by(EnergyTariff.valid_from.desc()).limit(1))
-    result = energy_estimate(meters, {m.id: readings[m.id] for m in meters}, tariff_row.value_brl_kwh if tariff_row else None)
-    result.update({"property_id": property_id, "period": {"start": start.isoformat(), "end": end.isoformat()}, "tariff": tariff_row})
+        readings[meter.id] = db.scalars(select(HydrometerReading).where(
+            HydrometerReading.hydrometer_id == meter.id,
+            or_(and_(HydrometerReading.interval_start_at.is_not(None), HydrometerReading.interval_start_at < period_end, HydrometerReading.observed_at > period_start),
+                and_(HydrometerReading.interval_start_at.is_(None), HydrometerReading.observed_at >= period_start, HydrometerReading.observed_at < period_end)),
+        ).order_by(HydrometerReading.observed_at, HydrometerReading.id)).all()
+    tariff_row = None if demo_property else db.scalar(select(EnergyTariff).where(EnergyTariff.property_id == property_id, EnergyTariff.valid_from <= start, (EnergyTariff.valid_until.is_(None) | (EnergyTariff.valid_until >= end))).order_by(EnergyTariff.valid_from.desc()).limit(1))
+    if tariff_row and (tariff_row.source == "simulada" or
+                       (tariff_row.source == "aneel_cemig" and tariff_row.source_reference != ANEEL_TARIFF_SOURCE_URL)):
+        tariff_row = None
+    result = energy_estimate(meters, {m.id: readings[m.id] for m in meters}, tariff_row.value_brl_kwh if tariff_row else None, period_start, period_end)
+    result.update({"property_id": property_id, "period": {"start": start.isoformat(), "end": end.isoformat()}, "tariff": tariff_row, "is_demo": demo_property})
     return result
 
 

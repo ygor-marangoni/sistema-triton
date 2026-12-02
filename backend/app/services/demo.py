@@ -11,7 +11,8 @@ from app.services.domain import compare_month, water_balance
 
 def is_demo_property(settings, user, prop):
     return (settings.app_env.lower() in {"development", "local", "test"}
-            and user.email == "demo@example.com" and prop.owner_id == user.id)
+            and user.email == "demo@example.com" and prop.owner_id == user.id
+            and str(prop.name).startswith("[DEMO] "))
 
 
 def demo_balance(reservoir_id: int, today: date | None = None) -> dict:
@@ -69,6 +70,7 @@ def demo_permit_comparison(permit, demand, today: date) -> dict:
         volume = Decimal(18 + (day % 8)) if day <= int(demand.authorized_days) else Decimal(0)
         readings.append(SimpleNamespace(observed_at=observed, volume_m3=volume, quality="simulada"))
     result = compare_month(permit, demand, readings, today.year, today.month)
-    result.update({"is_demo": True, "coverage": "simulada", "missing_days": 0,
+    result.update({"is_demo": True, "coverage": "simulada", "days_with_reading": len(result.get("daily", [])),
+                   "expected_reading_days": None, "missing_days": None,
                    "notes": "Exemplo sintético até hoje, independente das leituras salvas. Não representa captação real."})
     return result

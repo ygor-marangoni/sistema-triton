@@ -32,9 +32,19 @@ def compare_month(outorga, demand, readings, year: int, month: int) -> dict:
     next_month = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=OPERATIONAL_TZ)
     period_start_utc = period_start.astimezone(timezone.utc)
     period_end_utc = next_month.astimezone(timezone.utc)
+    now_local = datetime.now(OPERATIONAL_TZ)
+    today = now_local.date()
+    month_start_date = date(year, month, 1)
+    query_end_utc = now_local.astimezone(timezone.utc)
+    if month_start_date > today:
+        period_end_utc = period_start_utc
+    elif (year, month) == (today.year, today.month):
+        period_end_utc = min(period_end_utc, query_end_utc)
     by_day: dict[date, Decimal] = {}
     pending = duplicate_readings = unassigned_intervals = out_of_order = delayed = 0
     monthly_volume = Decimal(0)
+    cross_day_volume = Decimal(0)
+    cross_day_interval_count = 0
     monthly_count = 0
     accepted = []
     review_items = []
@@ -43,9 +53,15 @@ def compare_month(outorga, demand, readings, year: int, month: int) -> dict:
     def needs_review(reading, reason, start=None, observed=None):
         review_items.append({
             "reading_id": getattr(reading, "id", None),
-            "external_id": getattr(reading, "external_id", None),
+            "hydrometer_id": getattr(reading, "hydrometer_id", None),
             "interval_start_at": start or getattr(reading, "interval_start_at", None),
             "observed_at": observed or getattr(reading, "observed_at", None),
+            "volume_m3": getattr(reading, "volume_m3", None),
+            "flow_m3_h": getattr(reading, "flow_m3_h", None),
+            "unit": getattr(reading, "unit", "m³"),
+            "source": getattr(reading, "source", None),
+            "quality": getattr(reading, "quality", None),
+            "outorga_link_id": getattr(reading, "outorga_link_id", None),
             "reason": reason,
         })
     for reading in readings:
@@ -59,6 +75,11 @@ def compare_month(outorga, demand, readings, year: int, month: int) -> dict:
         if previous_order is not None and order_key < previous_order:
             out_of_order += 1
         previous_order = order_key
+        if observed_utc >= period_end_utc:
+            if (year, month) == (today.year, today.month) or month_start_date > today:
+                pending += 1
+                needs_review(reading, "horário posterior ao fim do período consultado", observed=observed_utc)
+            continue
         created = getattr(reading, "created_at", None)
         if created is not None and created.tzinfo is not None and created.astimezone(timezone.utc) > observed_utc:
             delayed += 1
@@ -140,6 +161,8 @@ def compare_month(outorga, demand, readings, year: int, month: int) -> dict:
         else:
             pending += 1
             unassigned_intervals += 1
+            cross_day_volume += value
+            cross_day_interval_count += 1
             daily_assignment = None
             needs_review(reading, "intervalo cruza dias operacionais; não foi distribuído", start_utc, observed_utc)
         eligible_intervals.append({
@@ -165,25 +188,39 @@ def compare_month(outorga, demand, readings, year: int, month: int) -> dict:
     for day, volume in sorted(by_day.items()):
         if volume > 0:
             allowed_days_used += 1
-        if volume > 0 and allowed_days_used > days_authorized:
-            day_inside, day_surplus, day_over = Decimal(0), Decimal(0), volume
-            status = "dia de operação excedente"
-        else:
-            day_inside = min(volume, daily_quota)
-            day_surplus = max(daily_quota - volume, Decimal(0)) if days_authorized else Decimal(0)
-            day_over = max(volume - daily_quota, Decimal(0))
-            status = "extrapolado" if day_over else ("dentro do limite diário" if volume else "sem captação")
+        day_inside = min(volume, daily_quota)
+        day_surplus = max(daily_quota - volume, Decimal(0)) if days_authorized else Decimal(0)
+        day_over = max(volume - daily_quota, Decimal(0))
+        status = "extrapolado" if day_over else ("dentro do limite diário" if volume else "sem captação")
         inside += day_inside
         surplus += day_surplus
         over += day_over
-        daily.append({"date": day.isoformat(), "volume_m3": volume, "inside_limit_m3": day_inside, "non_transferable_surplus_m3": day_surplus, "extrapolated_m3": day_over, "status": status})
+        reading_count = sum(1 for interval in eligible_intervals if interval["daily_assignment"] == day.isoformat())
+        daily.append({"date": day.isoformat(), "volume_m3": volume, "reading_count": reading_count, "inside_limit_m3": day_inside, "non_transferable_surplus_m3": day_surplus, "extrapolated_m3": day_over, "status": status})
     days_in_month = monthrange(year, month)[1]
+    month_end_date = date(year, month, days_in_month)
+    if month_start_date > today:
+        period_end_date = None
+    elif (year, month) == (today.year, today.month):
+        period_end_date = min(month_end_date, today)
+    else:
+        period_end_date = month_end_date
+    daily_assigned_volume = sum(by_day.values(), Decimal(0))
     return {
         "year": year, "month": month, "measured_volume_m3": monthly_volume if monthly_count else None,
+        "daily_assigned_volume_m3": daily_assigned_volume if monthly_count else None,
+        "unassigned_cross_day_volume_m3": cross_day_volume if cross_day_interval_count else Decimal(0),
+        "unassigned_cross_day_interval_count": cross_day_interval_count,
+        "reconciliation_difference_m3": (monthly_volume - daily_assigned_volume - cross_day_volume) if monthly_count else None,
         "inside_limit_m3": inside, "non_transferable_surplus_m3": surplus, "extrapolated_m3": over,
         "operating_days_used": allowed_days_used, "operating_days_authorized": days_authorized,
+        "authorized_operating_days_exceeded": allowed_days_used > days_authorized,
+        "authorized_days_schedule_known": False,
         "monthly_reference_limit_m3": Decimal(demand.monthly_volume_m3),
-        "daily_reference_limit_m3": daily_quota, "missing_days": days_in_month - len(by_day),
+        "daily_reference_limit_m3": daily_quota,
+        "period_start_date": month_start_date.isoformat(),
+        "period_end_date": period_end_date.isoformat() if period_end_date else None,
+        "days_with_reading": len(daily), "expected_reading_days": None, "missing_days": None,
         "pending_readings": pending, "duplicate_readings": duplicate_readings,
         "out_of_order_readings": out_of_order, "delayed_readings": delayed,
         "unassigned_intervals": unassigned_intervals,
@@ -195,7 +232,7 @@ def compare_month(outorga, demand, readings, year: int, month: int) -> dict:
     }
 
 
-def energy_estimate(hydrometers, readings, tariff: Decimal | None) -> dict:
+def energy_estimate(hydrometers, readings, tariff: Decimal | None, period_start: datetime | None = None, period_end: datetime | None = None) -> dict:
     total_kwh = Decimal(0)
     rows = []
     for meter in hydrometers:
@@ -206,8 +243,30 @@ def energy_estimate(hydrometers, readings, tariff: Decimal | None) -> dict:
             rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "potência elétrica de entrada em kW não cadastrada", "kwh": None, "hours": None, "reading_count": 0})
             continue
         meter_readings = readings.get(meter.id, [])
-        if not meter_readings or any(r.volume_m3 is None or getattr(r, "quality", "").startswith(("pendente", "inconsistente", "inconclusiva", "linha de base")) or (Decimal(r.volume_m3) > 0 and (r.flow_m3_h is None or Decimal(r.flow_m3_h) <= 0)) or Decimal(r.volume_m3) < 0 for r in meter_readings):
-            rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "dados insuficientes: leituras positivas com vazão média são necessárias para inferir horas", "kwh": None, "hours": None, "reading_count": len(meter_readings)})
+        invalid = False
+        for reading in meter_readings:
+            quality = str(getattr(reading, "quality", "")).strip().lower()
+            source = str(getattr(reading, "source", "")).strip().lower()
+            unit = str(getattr(reading, "unit", "m3")).strip().lower().replace(chr(194), "")
+            interval_start = getattr(reading, "interval_start_at", None)
+            observed_at = getattr(reading, "observed_at", None)
+            if (reading.volume_m3 is None or source in {"simulada", "test"}
+                    or quality.startswith(("pendente", "inconsistente", "inconclusiva", "linha de base", "synthetic", "demonstra"))
+                    or unit not in {"m3", "m" + chr(179)}
+                    or (Decimal(reading.volume_m3) > 0 and (reading.flow_m3_h is None or Decimal(reading.flow_m3_h) <= 0))
+                    or Decimal(reading.volume_m3) < 0 or interval_start is None or observed_at is None
+                    or interval_start.tzinfo is None or observed_at.tzinfo is None
+                    or interval_start >= observed_at):
+                invalid = True
+                break
+            if period_start is not None and interval_start.astimezone(timezone.utc) < period_start.astimezone(timezone.utc):
+                invalid = True
+                break
+            if period_end is not None and observed_at.astimezone(timezone.utc) > period_end.astimezone(timezone.utc):
+                invalid = True
+                break
+        if not meter_readings or invalid:
+            rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "dados insuficientes: leitura simulada, sem intervalo ou incompatível com o período", "kwh": None, "hours": None, "reading_count": len(meter_readings)})
             continue
         hrs = Decimal(0)
         volume = Decimal(0)

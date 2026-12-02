@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:mock": "vite --mode mock-data --host localhost --port 5186 --strictPort",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test src/map/mapUtils.test.js src/monitoringMocks.test.js"
+    "test": "node --test src/map/mapUtils.test.js src/monitoringMocks.test.js src/components/usageSeries.test.js"
   },
   "dependencies": {
     "axios": "1.21.1",

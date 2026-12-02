@@ -1802,6 +1802,11 @@ td { padding-top: 13px; padding-bottom: 13px; }
 .grant-stats.triton-kpi-grid > div { padding: 23px; }
 .grant-stats strong { font-size: 1.5rem; }
 .grant-charts, .grant-insights { gap: 20px; margin-top: 20px; }
+.grant-reconciliation-warning, .grant-reconciliation-note { display: grid; gap: 5px; margin-top: 14px; padding: 13px 16px; border-radius: 10px; font-size: .76rem; line-height: 1.5; }
+.grant-reconciliation-warning { border: 1px solid #efd0cc; background: #fff3f1; color: #8f302a; }
+.grant-reconciliation-warning strong { color: #7e2924; }
+.grant-reconciliation-note { border: 1px solid #d9eae2; background: #f4faf7; color: #557168; }
+.grant-reconciliation-note strong { color: #176957; }
 .grant-chart, .water-charge-card { padding: 24px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
 .grant-insights h4, .water-charge-card h3 { margin: 0; color: #164d40; font-size: 1rem; }
 .grant-chart-empty { min-height: 160px; margin-top: 18px; border: 0; border-radius: 12px; background: #f7faf8; }
@@ -1817,9 +1822,9 @@ td { padding-top: 13px; padding-bottom: 13px; }
 .usage-volume-heading h4 { margin: 0; color: #174a41; font-size: 1.05rem; }
 .usage-volume-heading p { margin: 5px 0 0; color: var(--muted); font-size: .8rem; }
 .usage-volume-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; color: var(--muted); font-size: .78rem; }
-.usage-volume-scroll { margin-top: 14px; overflow-x: auto; }
+.usage-volume-scroll { margin-top: 14px; overflow-x: hidden; }
 .usage-volume-plot { position: relative; min-width: 0; }
-.usage-volume-scroll svg { display: block; max-width: none; color: var(--muted); }
+.usage-volume-scroll svg { display: block; width: 100%; max-width: 100%; color: var(--muted); }
 .usage-volume-scroll text { fill: currentColor; font-size: 11px; }
 .usage-volume-target { fill: transparent; cursor: pointer; }
 .usage-volume-target:hover, .usage-volume-target[aria-pressed="true"] { fill: #087e7510; }

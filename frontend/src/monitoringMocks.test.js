@@ -56,7 +56,7 @@ test('medições simuladas e manuais conservam origem e ausência de volume', ()
 test('cadastro de estação fica recolhido quando já existe estação', () => {
   const withStation = render(LevelTab, { propertyId: 1, reservoirs: [reservoir], stations: [station], dashboard, onAddReservoir: noop })
   assert.match(withStation, /Cadastrar estação/)
-  assert.match(withStation, /Registrar leitura/)
+  assert.doesNotMatch(withStation, /Registrar leitura|Salvar leitura/)
   assert.doesNotMatch(withStation, /Salvar estação/)
   const withoutStation = render(LevelTab, { propertyId: 1, reservoirs: [reservoir], stations: [], dashboard, onAddReservoir: noop })
   assert.match(withoutStation, /Cadastrar estação/)
@@ -82,9 +82,38 @@ test('energia incompleta não inventa tarifa ou custo e tolera período parcial'
   assert.match(html, /10 kWh/)
   assert.match(html, /Sem tarifa para o período/)
   assert.match(html, /Nenhuma tarifa cadastrada/)
-  assert.match(html, /Estimativa: potência da bomba/)
+  assert.match(html, /Aguardando leituras recebidas do equipamento/)
   assert.doesNotMatch(html, /class="monitor-status"/)
 })
+
+test('fluxos normais não oferecem anexo ou lançamento manual de medições operacionais', () => {
+  const meters = render(HydrometerTab, { meters: [meter], outorgas: [], dashboard })
+  const levels = render(LevelTab, { propertyId: 1, reservoirs: [reservoir], stations: [station], dashboard })
+  const energy = render(EnergyTab, {
+    tariffs: [], energy: { energy_kwh: null, pumps: [] }, selected: { id: 1, name: 'Fazenda de teste' }, onCreate: noop,
+  })
+  for (const html of [meters, levels, energy]) {
+    assert.doesNotMatch(html, /type="file"|Anexar leitura|Importar leitura manual|Registrar leitura manual/i)
+  }
+  assert.doesNotMatch(meters, /name="(?:volume_m3|interval_start_at|observed_at)"/)
+  assert.doesNotMatch(levels, /name="(?:level_m|observed_at)"/)
+  assert.doesNotMatch(energy, /name="(?:consumption_kwh|energy_kwh|volume_m3|observed_at)"/)
+  assert.match(energy, /Informar tarifa da conta/)
+  assert.match(energy, /O consumo vem das leituras recebidas dos equipamentos/)
+  assert.match(energy, /name="value_brl_kwh"/)
+})
+
+test('tarifa manual legada de uma propriedade demo nao vira custo ou tarifa real', () => {
+  const html = render(EnergyTab, {
+    selected: { id: 9, name: '[DEMO] Propriedade sint?tica' },
+    tariffs: [{ id: 4, source: 'manual', distributor: 'CEMIG', tariff_class: 'Rural', modality: 'Convencional', value_brl_kwh: '0.650000', valid_from: '2026-01-01' }],
+    energy: { is_demo: true, period: { start: '2026-11-01', end: '2026-11-30' }, energy_kwh: 10, tariff_brl_kwh: 0.65, pumps: [] },
+  })
+  assert.match(html, /Tarifa demonstrativa antiga/)
+  assert.match(html, /Sem tarifa para o per/)
+  assert.doesNotMatch(html, /R\$ 0,65/)
+})
+
 
 test('painel de outorga apresenta registros parciais sem inventar cobertura', () => {
   const grant = { id: 4, name: 'Outorga de teste', valid_until: '2030-12-31', water_body: 'Córrego de teste', permit_number: '123', municipality: 'Cidade', state: 'MG', irrigated_area_ha: 2, demands: Array.from({ length: 12 }, (_, i) => ({ month: i + 1, max_flow_m3_h: 5, daily_hours: 2, authorized_days: 10, monthly_volume_m3: 100 })) }
@@ -99,7 +128,7 @@ test('painel de outorga apresenta registros parciais sem inventar cobertura', ()
   assert.match(html, /Uso semanal/)
   assert.match(html, /01: 12 m³, com excesso diário/)
   assert.match(html, /02: sem leitura/)
-  assert.match(html, /08–14: sem leitura/)
+  assert.match(html, /08–14\/01: sem leitura válida registrada, 0 de 7 dias com leitura válida/)
   assert.match(html, /Uso do limite mensal/)
   assert.match(html, /Vazões informadas/)
   assert.match(html, /Ausência de leitura não significa consumo zero/)
@@ -129,7 +158,7 @@ test('uso hídrico apresenta a outorga sem inventar leituras ou cobrança', () =
 
 test('uso hídrico demonstra gráficos e tabela apenas no painel demo sem outorga', () => {
   const example = render(WaterUseOverview, { isDemo: true })
-  assert.match(example, /Dados simulados/)
+  assert.match(example, /Dados de demonstração/)
   assert.match(example, /Captação demonstrativa/)
   assert.match(example, /Uso diário/)
   assert.match(example, /Uso semanal/)
@@ -138,7 +167,7 @@ test('uso hídrico demonstra gráficos e tabela apenas no painel demo sem outorg
   assert.match(example, /68 m³/)
   const real = render(WaterUseOverview, { isDemo: true, outorgas: [{ id: 4, name: 'Outorga cadastrada' }] })
   assert.match(real, /Outorga cadastrada/)
-  assert.doesNotMatch(real, /Dados simulados|Captação demonstrativa/)
+  assert.doesNotMatch(real, /Dados de demonstração|Dados simulados|Captação demonstrativa/)
 })
 
 test('evaporação mostra perda em metros cúbicos e identifica período e simulação', () => {
@@ -242,7 +271,7 @@ test('gráfico não transforma lacunas, duplicidades ou períodos parciais em da
   assert.deepEqual(validMonthlyResiduals([{ ...jan, coverage: 'declarada completa' }]), [])
   const simulated = { ...jan, coverage: 'completa', origin: 'simulada' }
   assert.deepEqual(validMonthlyResiduals([simulated]), [])
-  assert.match(render(ResidualHistoryChart, { history: [simulated], isDemo: true }), /origem simulada/)
+  assert.match(render(ResidualHistoryChart, { history: [simulated], isDemo: true }), /simulada/)
   assert.deepEqual(validMonthlyResiduals([jan, { ...jan, reservoir_id: 2, period_start: '2026-02-01', period_end: '2026-02-28' }]), [])
 })
 

@@ -1,7 +1,6 @@
 """Read CEMIG application tariffs via web scraping of CEMIG's official tariffs page and ANEEL CKAN."""
 from __future__ import annotations
 
-from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
@@ -232,70 +231,67 @@ def fetch_cemig_application_rows(*, request_get=None, now: datetime | None = Non
 
 
 def parse_cemig_b2_rural_html(html_text: str, *, fetched_at: datetime | None = None) -> list[dict]:
-    """Scrape CEMIG's official tariffs HTML tables and filter exclusively for CEMIG-D · B2 · Rural · Irrigante."""
+    """Read published B2 Rural values without inventing validity or unit conversions."""
     fetched_at = fetched_at or datetime.now(timezone.utc)
     if fetched_at.tzinfo is None or fetched_at.utcoffset() is None:
-        raise ValueError("fetched_at precisa conter fuso horário")
-
-    local_today = fetched_at.astimezone(ZoneInfo("America/Sao_Paulo")).date()
-    month_start = local_today.replace(day=1)
-    month_end = date(local_today.year, local_today.month, monthrange(local_today.year, local_today.month)[1])
+        raise ValueError("fetched_at must include a timezone")
 
     parser = _HtmlTableParser()
     parser.feed(html_text or "")
-
     records: list[dict] = []
     for table in parser.tables:
         if len(table) < 2 or not table[0]:
             continue
-        header_title = table[0][0]
-        norm_title = _normalized(header_title)
-        # Match strictly the standard "B2 – Rural" table (exclude "Geração distribuída" and "Tarifa branca")
-        if not (norm_title.startswith("b2") and "rural" in norm_title and "geracao" not in norm_title and "gd" not in norm_title):
+        title = table[0][0]
+        normalized_title = _normalized(title)
+        if not (normalized_title.startswith("b2") and "rural" in normalized_title
+                and "geracao" not in normalized_title and "gd" not in normalized_title):
             continue
-
-        headers = table[0]
-        values_row = table[1]
-        for col_idx in range(1, min(len(headers), len(values_row))):
-            flag_header = headers[col_idx]
-            raw_val = values_row[col_idx]
+        headers, values = table[0], table[1]
+        source_unit = values[0] if values else ""
+        for index in range(1, min(len(headers), len(values))):
+            header, raw_value = headers[index], values[index]
             try:
-                rate = _decimal(raw_val)
+                amount = _decimal(raw_value)
             except AneelTariffError:
                 continue
-            if rate <= 0:
+            if amount <= 0:
                 continue
-            flag_label = flag_header.split("–")[0].split("-")[0].strip() or f"Faixa {col_idx}"
+            normalized_flag = _normalized(header)
+            flag_label = next((label for token, label in (("verde", "Bandeira verde"), ("amarela", "Bandeira amarela"), ("vermelha 1", "Bandeira vermelha 1"), ("vermelha 2", "Bandeira vermelha 2")) if token in normalized_flag), f"Faixa {index}")
+            header_unit = header
+            unit_conflict = "r$/kwh" in _normalized(header_unit) and "r$/1000 kwh" in _normalized(source_unit)
             records.append({
-                "source_row_id": 200 + col_idx,
+                "source_row_id": 200 + index,
                 "distributor": "CEMIG-D",
-                "tariff_class": "B2 · Rural · Irrigante",
-                "modality": f"Convencional · {flag_label}"[:80],
-                "value_brl_kwh": str(rate.quantize(Decimal("0.000001"))),
-                "valid_from": month_start.isoformat(),
-                "valid_until": month_end.isoformat(),
+                "tariff_class": "B2 Rural (tarifa-base)",
+                "modality": "Convencional - " + flag_label[:65],
+                # Keep the page value out of the per-kWh field until its unit
+                # and validity are verified against the actual consumer tariff.
+                "value_brl_kwh": None,
+                "published_value": str(amount.quantize(Decimal("0.000001"))),
+                "valid_from": None,
+                "valid_until": None,
                 "source_reference": CEMIG_TARIFFS_URL,
                 "source_details": {
-                    "table": header_title,
-                    "flag": flag_header,
-                    "unit_row": values_row[0],
-                    "raw_value": raw_val,
+                    "table": title, "flag": header, "unit_row": source_unit,
+                    "header_unit": header_unit, "raw_value": raw_value,
                     "scraped_from": CEMIG_TARIFFS_URL,
                 },
-                "unit_as_published": "R$/kWh",
+                "unit_as_published": source_unit,
+                "unit_conflict": unit_conflict,
+                "import_allowed": False,
                 "fetched_at": fetched_at.isoformat(),
-                "price_scope": f"{flag_label} · Tarifa vigente do mês ({month_start.strftime('%m/%Y')})",
+                "price_scope": f"{flag_label}; valor publicado; vigencia nao informada",
             })
         if records:
             break
-
     if not records:
-        raise AneelTariffError("A tabela 'B2 – Rural' não foi localizada na página de tarifas vigentes da CEMIG.")
+        raise AneelTariffError("The B2 Rural table was not found on the CEMIG tariffs page.")
     return records
 
-
 def scrape_cemig_b2_rural_tariffs(*, request_get=None, now: datetime | None = None) -> dict:
-    """Scrape the live CEMIG tariffs page for CEMIG-D · B2 · Rural · Irrigante rates."""
+    """Read the live CEMIG B2 Rural base tariff table."""
     now = now or datetime.now(timezone.utc)
     request_get = request_get or httpx.get
     response = request_get(
@@ -310,7 +306,7 @@ def scrape_cemig_b2_rural_tariffs(*, request_get=None, now: datetime | None = No
     html_text = body.decode("utf-8", errors="replace")
     rows = parse_cemig_b2_rural_html(html_text, fetched_at=now)
     return {
-        "source": "CEMIG — Tarifas vigentes (B2 · Rural · Irrigante)",
+        "source": "CEMIG - Tarifas vigentes B2 Rural; vigencia nao inferida",
         "source_reference": CEMIG_TARIFFS_URL,
         "fetched_at": now.isoformat(),
         "records": rows,

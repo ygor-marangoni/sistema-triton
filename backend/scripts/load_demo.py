@@ -4,30 +4,29 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.core.config import get_settings  # noqa: E402,F401
 from app.db.session import SessionLocal  # noqa: E402
 from app.main import _cpf_fingerprint, _fernet, password_hash  # noqa: E402
 from app.models import Alert, EnergyTariff, Hydrometer, HydrometerReading, LevelReading, LevelStation, MonthlyDemand, Outorga, Property, Reservoir, User  # noqa: E402
+from app.services.demo_seed import DEMO_EMAIL, validate_demo_database  # noqa: E402
 
-DEMO_EMAIL = "demo@example.com"
 DEMO_PASSWORD = "Triton-Demo-2026!"
 KML = """<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><Polygon><outerBoundaryIs><LinearRing><coordinates>-47.5010,-18.7210 -47.5000,-18.7210 -47.5000,-18.7200 -47.5010,-18.7200 -47.5010,-18.7210</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>"""
 
 
 def ensure_demo_database(db, settings):
-    if settings.app_env.lower() not in {"development", "local", "test"}:
-        raise SystemExit("A carga de demonstração só é permitida em ambiente local/de desenvolvimento.")
-    url = make_url(settings.database_url)
-    if (url.get_backend_name() != "postgresql" or url.host not in {"localhost", "127.0.0.1", "::1"}
-            or url.database not in {"triton", "triton_demo", "triton_integration_test"}):
-        raise SystemExit("Carga recusada: use exclusivamente um banco local triton_demo ou triton_integration_test.")
-    if db.execute(text("SELECT current_database()")).scalar_one() != url.database:
-        raise SystemExit("Carga recusada: o servidor retornou um banco diferente do configurado.")
+    try:
+        validate_demo_database(
+            settings.app_env,
+            settings.database_url,
+            db.execute(text("SELECT current_database()")).scalar_one(),
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() != "0011_meter_coordinates":
-        raise SystemExit("Carga recusada: o banco de demonstração precisa estar na revisão 0011.")
+        raise SystemExit("Carga recusada: o banco de demonstra??o precisa estar na revis?o 0011.")
 
 
 def main():
@@ -62,7 +61,7 @@ def main():
         meter.readings = [HydrometerReading(flow_m3_h=Decimal("10"), volume_m3=Decimal("20") + Decimal(i), observed_at=now - timedelta(days=6-i), source="simulada", quality="demonstração") for i in range(7)]
         db.add(owner)
         db.flush()
-        db.add(EnergyTariff(property_id=prop.id, distributor="Tarifa demonstrativa", tariff_class="Rural (exemplo)", modality="Convencional", value_brl_kwh=Decimal("0.650000"), valid_from=date(this_year, 1, 1), source="manual"))
+        db.add(EnergyTariff(property_id=prop.id, distributor="Fonte sintética de demonstração", tariff_class="Exemplo demonstrativo", modality="Cenário fictício", value_brl_kwh=Decimal("0.650000"), valid_from=date(this_year, 1, 1), source="simulada", source_reference="fixture://triton-demo", source_details={"synthetic": True, "not_for_billing": True}))
         db.add(Alert(property_id=prop.id, fingerprint=f"demo:exemplo:{prop.id}", origin="demonstração", rule="Alerta de demonstração", details={"message": "Registro fictício para testar a visualização de alertas."}, occurred_at=now, severity="warning", status="open"))
         db.commit()
 

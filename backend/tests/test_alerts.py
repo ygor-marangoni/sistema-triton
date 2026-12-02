@@ -33,7 +33,7 @@ def test_alerts_flag_the_excess_day_without_using_another_days_surplus():
     assert "não compensa" in candidates[0]["details"]["message"]
 
 
-def test_days_beyond_the_authorized_count_flag_the_entire_later_day():
+def test_days_beyond_the_authorized_count_create_aggregate_alert_without_assigning_dates():
     outorga = SimpleNamespace(id=10, name="Outorga", valid_from=date(2026, 1, 1), valid_until=date(2026, 12, 31))
     demand = SimpleNamespace(max_flow_m3_h=Decimal("10"), daily_hours=Decimal("10"), authorized_days=1, monthly_volume_m3=Decimal("100"))
     readings = [
@@ -44,8 +44,11 @@ def test_days_beyond_the_authorized_count_flag_the_entire_later_day():
     candidates = daily_extrapolation_candidates(outorga, demand, readings, 2026, 3)
 
     assert len(candidates) == 1
-    assert candidates[0]["details"]["operating_date"] == "2026-03-02"
-    assert candidates[0]["details"]["extrapolated_m3"] == "10"
+    assert candidates[0]["fingerprint"] == "outorga-authorized-days:10:2026-03"
+    assert candidates[0]["rule"] == "Quantidade mensal de dias autorizados excedida"
+    assert candidates[0]["details"]["operating_days_used"] == 2
+    assert candidates[0]["details"]["operating_days_authorized"] == 1
+    assert candidates[0]["details"]["operating_date"] is None
 
 
 def test_inconclusive_level_reading_is_a_review_alert_not_a_level_estimate():

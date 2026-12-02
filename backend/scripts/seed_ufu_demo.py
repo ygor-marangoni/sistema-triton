@@ -4,7 +4,6 @@ Pode ser executado diretamente:
     python scripts/seed_ufu_demo.py
 Ou chamado a partir de load_demo.py.
 """
-from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import math
@@ -13,7 +12,7 @@ import random
 import sys
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,7 +25,6 @@ from app.models import (  # noqa: E402
     HydrometerReading,
     LevelReading,
     LevelStation,
-    MonthlyBalance,
     MonthlyDemand,
     NormalizedTelemetry,
     Outorga,
@@ -34,10 +32,10 @@ from app.models import (  # noqa: E402
     Reservoir,
     User,
 )
-from app.services.domain import reservoir_volume, water_balance  # noqa: E402
+from app.services.demo_seed import DEMO_EMAIL, select_demo_owner, validate_demo_database  # noqa: E402
+from app.services.domain import reservoir_volume  # noqa: E402
 
 TZ = ZoneInfo("America/Sao_Paulo")
-DEMO_EMAIL = "demo@example.com"
 
 RESERVOIR_KML = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
@@ -144,12 +142,20 @@ def level_from_volume(bw: float, bl: float, tw: float, tl: float, h: float, targ
     return round((lo + hi) / 2.0, 3)
 
 
+def _as_utc(value):
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 def seed_ufu_property_data(db, owner: User) -> Property:
     """Cria ou atualiza a Fazenda UFU com outorga, reservatório, medidores e 1 ano de telemetria."""
-    prop = db.query(Property).filter_by(owner_id=owner.id, name="Propriedade UFU-MC").first()
+    if owner.email != DEMO_EMAIL:
+        raise ValueError("Synthetic seed requires demo@example.com.")
+    prop = db.query(Property).filter_by(owner_id=owner.id, name="[DEMO] UFU Property").first()
     if not prop:
         prop = Property(
-            name="Propriedade UFU-MC",
+            name="[DEMO] UFU Property",
             cep="38500000",
             city="Monte Carmelo",
             state="MG",
@@ -160,11 +166,11 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         db.add(prop)
         db.flush()
 
-    res = db.query(Reservoir).filter_by(property_id=prop.id).first()
+    res = db.query(Reservoir).filter_by(property_id=prop.id, name="[DEMO] UFU Reservoir").first()
     if not res:
         res = Reservoir(
             property=prop,
-            name="Reservatório da fazenda UFU",
+            name="[DEMO] UFU Reservoir",
             base_width_m=Decimal("10.000"),
             base_length_m=Decimal("50.000"),
             top_width_m=Decimal("20.000"),
@@ -176,7 +182,7 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         db.add(res)
         db.flush()
 
-    permit = db.query(Outorga).filter_by(property_id=prop.id).first()
+    permit = db.query(Outorga).filter_by(property_id=prop.id, permit_number="1675", is_demo=True).first()
     if not permit:
         permit = Outorga(
             property=prop,
@@ -204,17 +210,13 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         ]
         db.add(permit)
         db.flush()
-    else:
-        permit.issued_on = date(2025, 11, 3)
-        permit.valid_from = date(2025, 11, 3)
-        permit.valid_until = date(2036, 11, 3)
 
-    inlet_meter = db.query(Hydrometer).filter_by(reservoir_id=res.id, kind="entrada").first()
+    inlet_meter = db.query(Hydrometer).filter_by(reservoir_id=res.id, kind="entrada", name="[DEMO] UFU Entry Meter", is_demo=True).first()
     if not inlet_meter:
         inlet_meter = Hydrometer(
             reservoir=res,
             outorga=permit,
-            name="Hidrometro de entrada da fazenda UFU",
+            name="[DEMO] UFU Entry Meter",
             kind="entrada",
             rated_power_cv=Decimal("50.000"),
             rated_power_kw=None,
@@ -222,16 +224,14 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         )
         db.add(inlet_meter)
         db.flush()
-    else:
-        inlet_meter.outorga_id = permit.id
-        inlet_meter.rated_power_cv = Decimal("50.000")
-        inlet_meter.rated_power_kw = None
 
-    outlet_meter = db.query(Hydrometer).filter_by(reservoir_id=res.id, kind="saída").first()
+    outlet_meter = db.query(Hydrometer).filter_by(
+        reservoir_id=res.id, kind="saída", name="[DEMO] UFU Exit Meter", is_demo=True
+    ).first()
     if not outlet_meter:
         outlet_meter = Hydrometer(
             reservoir=res,
-            name="Hidrometro de saída da fazenda UFU",
+            name="[DEMO] UFU Exit Meter",
             kind="saída",
             rated_power_cv=Decimal("50.000"),
             rated_power_kw=None,
@@ -239,15 +239,12 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         )
         db.add(outlet_meter)
         db.flush()
-    else:
-        outlet_meter.rated_power_cv = Decimal("50.000")
-        outlet_meter.rated_power_kw = None
 
-    station = db.query(LevelStation).filter_by(reservoir_id=res.id).first()
+    station = db.query(LevelStation).filter_by(reservoir_id=res.id, name="[DEMO] UFU Level Station").first()
     if not station:
         station = LevelStation(
             reservoir=res,
-            name="Estação fluviométrica reservatório UFU",
+            name="[DEMO] UFU Level Station",
             minimum_m=Decimal("0.000"),
             maximum_m=Decimal("10.000"),
         )
@@ -272,34 +269,28 @@ def seed_ufu_property_data(db, owner: User) -> Property:
             )
         )
 
-    db.execute(delete(EnergyTariff).where(EnergyTariff.property_id == prop.id))
-    for mod, val in CEMIG_B2_RURAL_TARIFFS_NOV2026:
+    existing_tariffs = db.scalars(select(EnergyTariff).where(EnergyTariff.property_id == prop.id)).all()
+    existing_seed_keys = {(row.source_details or {}).get("demo_seed_key") for row in existing_tariffs}
+    for index, (mod, val) in enumerate(CEMIG_B2_RURAL_TARIFFS_NOV2026, start=1):
+        seed_key = f"demo-b2-rural-nov-2026-{index}"
+        if seed_key in existing_seed_keys:
+            continue
         db.add(
             EnergyTariff(
                 property_id=prop.id,
-                distributor="CEMIG-D",
-                tariff_class="B2 · Rural · Irrigante",
+                distributor="Synthetic demo",
+                tariff_class="B2 Rural (synthetic scenario)",
                 modality=mod,
-                locality="Monte Carmelo / MG",
+                locality="Synthetic fixture",
                 value_brl_kwh=val,
                 valid_from=date(2026, 11, 1),
                 valid_until=date(2026, 11, 30),
-                source="aneel_cemig",
-                source_reference="https://www.cemig.com.br/valores-e-tarifas/tarifas-vigentes/",
-                source_details={"table": "CEMIG-D · B2 · Rural · Irrigante", "month": "2026-11"},
+                source="simulada",
+                source_reference=None,
+                source_details={"synthetic": True, "demo_seed_key": seed_key, "period": "2026-11", "note": "Synthetic scenario only; not a validated CEMIG tariff."},
                 created_by_id=owner.id,
             )
         )
-
-    db.execute(delete(HydrometerReading).where(HydrometerReading.hydrometer_id.in_([inlet_meter.id, outlet_meter.id])))
-    db.execute(delete(LevelReading).where(LevelReading.station_id == station.id))
-    db.execute(
-        delete(NormalizedTelemetry).where(
-            NormalizedTelemetry.property_id == prop.id,
-            NormalizedTelemetry.component_id.in_([inlet_meter.id, outlet_meter.id, station.id]),
-        )
-    )
-    db.execute(delete(MonthlyBalance).where(MonthlyBalance.reservoir_id == res.id))
     db.flush()
 
     demands_by_month = {d.month: d for d in permit.demands}
@@ -321,7 +312,6 @@ def seed_ufu_property_data(db, owner: User) -> Property:
     outlet_readings = []
     level_readings = []
     telemetry_rows = []
-    monthly_stats: dict[tuple[int, int], dict] = {}
 
     rng = random.Random(20261129)
     inlet_totalizer = Decimal("100000.000")
@@ -337,18 +327,6 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         max_flow_in = float(demand.max_flow_m3_h)
         auth_hours_in = float(demand.daily_hours)
         daily_limit_in = max_flow_in * auth_hours_in
-
-        if ym not in monthly_stats:
-            monthly_stats[ym] = {
-                "initial_volume": current_volume,
-                "final_volume": current_volume,
-                "inflow": 0.0,
-                "outflow": 0.0,
-                "evap_m3": 0.0,
-                "area_sum": 0.0,
-                "days": 0,
-                "active_inlet_days": 0,
-            }
 
         area_now = surface_area_m2(bw, bl, tw, tl, h_max, current_level)
         evap_mm = MONTHLY_EVAP_MM_DAY[m] * rng.uniform(0.90, 1.12)
@@ -443,16 +421,6 @@ def seed_ufu_property_data(db, owner: User) -> Property:
         else:
             current_level = level_from_volume(bw, bl, tw, tl, h_max, current_volume)
 
-        st = monthly_stats[ym]
-        st["final_volume"] = current_volume
-        st["inflow"] += inlet_vol
-        st["outflow"] += outlet_vol
-        st["evap_m3"] += evap_m3
-        st["area_sum"] += area_now
-        st["days"] += 1
-        if inlet_vol > 0:
-            st["active_inlet_days"] += 1
-
         in_start_local = datetime.combine(day, time(6, 0), tzinfo=TZ)
         in_dur_minutes = max(15, int(round(inlet_hours * 60))) if inlet_hours > 0 else 15
         in_end_local = min(
@@ -493,10 +461,10 @@ def seed_ufu_property_data(db, owner: User) -> Property:
                 observed_at=in_end_utc,
                 created_at=in_end_utc,
                 updated_at=in_end_utc,
-                source="manual",
+                source="simulada",
                 unit="m³",
                 external_id=f"ufu-in-{day.isoformat()}",
-                quality="validada",
+                quality="synthetic_demo",
             )
         )
 
@@ -509,10 +477,10 @@ def seed_ufu_property_data(db, owner: User) -> Property:
                 observed_at=out_end_utc,
                 created_at=out_end_utc,
                 updated_at=out_end_utc,
-                source="manual",
+                source="simulada",
                 unit="m³",
                 external_id=f"ufu-out-{day.isoformat()}",
-                quality="validada",
+                quality="synthetic_demo",
             )
         )
 
@@ -523,8 +491,8 @@ def seed_ufu_property_data(db, owner: User) -> Property:
                 observed_at=lvl_obs_utc,
                 created_at=lvl_obs_utc,
                 updated_at=lvl_obs_utc,
-                source="manual",
-                quality="validada",
+                source="simulada",
+                quality="synthetic_demo",
             )
         )
 
@@ -534,13 +502,13 @@ def seed_ufu_property_data(db, owner: User) -> Property:
                 user_id=owner.id,
                 component_type="hydrometer",
                 component_id=inlet_meter.id,
-                variable="interval_volume",
-                value=inlet_vol_dec,
+                variable="totalizer",
+                value=inlet_totalizer,
                 unit="m3",
                 observed_at=in_end_utc,
                 collected_at=in_end_utc,
                 registered_at=in_end_utc,
-                source="manual",
+                source="test",
                 origin_id=f"telemetry-ufu-in-{day.isoformat()}",
                 out_of_order=False,
             )
@@ -551,13 +519,13 @@ def seed_ufu_property_data(db, owner: User) -> Property:
                 user_id=owner.id,
                 component_type="hydrometer",
                 component_id=outlet_meter.id,
-                variable="interval_volume",
-                value=outlet_vol_dec,
+                variable="totalizer",
+                value=outlet_totalizer,
                 unit="m3",
                 observed_at=out_end_utc,
                 collected_at=out_end_utc,
                 registered_at=out_end_utc,
-                source="manual",
+                source="test",
                 origin_id=f"telemetry-ufu-out-{day.isoformat()}",
                 out_of_order=False,
             )
@@ -568,87 +536,36 @@ def seed_ufu_property_data(db, owner: User) -> Property:
                 user_id=owner.id,
                 component_type="level_station",
                 component_id=station.id,
-                variable="water_level",
+                variable="level",
                 value=level_dec,
                 unit="m",
                 observed_at=lvl_obs_utc,
                 collected_at=lvl_obs_utc,
                 registered_at=lvl_obs_utc,
-                source="manual",
+                source="test",
                 origin_id=f"telemetry-ufu-lvl-{day.isoformat()}",
                 out_of_order=False,
             )
         )
 
+    existing_inlet = db.scalars(select(HydrometerReading.external_id).where(HydrometerReading.hydrometer_id == inlet_meter.id)).all()
+    existing_outlet = db.scalars(select(HydrometerReading.external_id).where(HydrometerReading.hydrometer_id == outlet_meter.id)).all()
+    existing_inlet_times = {_as_utc(item) for item in db.scalars(select(HydrometerReading.observed_at).where(HydrometerReading.hydrometer_id == inlet_meter.id)).all()}
+    existing_outlet_times = {_as_utc(item) for item in db.scalars(select(HydrometerReading.observed_at).where(HydrometerReading.hydrometer_id == outlet_meter.id)).all()}
+    inlet_readings = [row for row in inlet_readings if row.external_id not in set(existing_inlet) and row.observed_at not in existing_inlet_times]
+    outlet_readings = [row for row in outlet_readings if row.external_id not in set(existing_outlet) and row.observed_at not in existing_outlet_times]
+    existing_level_times = {_as_utc(item) for item in db.scalars(select(LevelReading.observed_at).where(LevelReading.station_id == station.id)).all()}
+    level_readings = [row for row in level_readings if row.observed_at not in existing_level_times]
+    existing_origins = set(db.scalars(select(NormalizedTelemetry.origin_id).where(NormalizedTelemetry.property_id == prop.id)).all())
+    telemetry_rows = [row for row in telemetry_rows if row.origin_id not in existing_origins]
     db.add_all(inlet_readings)
     db.add_all(outlet_readings)
     db.add_all(level_readings)
     db.add_all(telemetry_rows)
     db.flush()
 
-    for (yr, mo), st in sorted(monthly_stats.items()):
-        days_in_mo = monthrange(yr, mo)[1]
-        if st["days"] < days_in_mo and (yr, mo) != (2026, 11):
-            continue
-        m_start = datetime(yr, mo, 1, tzinfo=TZ).astimezone(timezone.utc)
-        m_end = datetime(yr + (mo == 12), mo % 12 + 1, 1, tzinfo=TZ).astimezone(timezone.utc)
-        avg_area = round(st["area_sum"] / max(1, st["days"]), 3)
-        init_v = round(st["initial_volume"], 3)
-        final_v = round(st["final_volume"], 3)
-        inflow_v = round(st["inflow"], 3)
-        outflow_v = round(st["outflow"], 3)
-        residual_target = max(1.0, round(st["evap_m3"], 3))
-
-        wb = water_balance(
-            area_m2=Decimal(f"{avg_area:.3f}"),
-            duration_days=Decimal(str(days_in_mo)),
-            rain_mm=Decimal("0"),
-            inflow_m3=Decimal(f"{inflow_v:.3f}"),
-            outflow_m3=Decimal(f"{outflow_v:.3f}"),
-            other_outflow_m3=Decimal("0"),
-            initial_volume_m3=Decimal(f"{init_v:.3f}"),
-            final_volume_m3=Decimal(f"{final_v:.3f}"),
-        )
-        inputs_payload = {
-            "area_m2": {"value": f"{avg_area:.3f}", "unit": "m2", "source": "medida", "reference": "Geometria do reservatório UFU", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True},
-            "rain_mm": {"value": "0", "unit": "mm", "source": "medida", "reference": "Balanço líquido de superfície livre", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True},
-            "inflow_m3": {"value": f"{inflow_v:.3f}", "unit": "m3", "source": "medida", "reference": "Hidrômetro de entrada da fazenda UFU", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True},
-            "outflow_m3": {"value": f"{outflow_v:.3f}", "unit": "m3", "source": "medida", "reference": "Hidrômetro de saída da fazenda UFU", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True},
-            "other_outflow_m3": {"value": "0", "unit": "m3", "source": "medida", "reference": "Sem derivações secundárias", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True},
-            "initial_volume_m3": {"value": f"{init_v:.3f}", "unit": "m3", "source": "medida", "reference": "Estação fluviométrica reservatório UFU", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True, "observed_at": m_start.isoformat()},
-            "final_volume_m3": {"value": f"{final_v:.3f}", "unit": "m3", "source": "medida", "reference": "Estação fluviométrica reservatório UFU", "period_start": m_start.isoformat(), "period_end": m_end.isoformat(), "coverage_complete": True, "observed_at": m_end.isoformat()},
-        }
-        result_payload = {
-            "year": yr,
-            "month": mo,
-            "period_start": f"{yr:04d}-{mo:02d}-01",
-            "period_end": f"{yr:04d}-{mo:02d}-{days_in_mo:02d}",
-            "period_start_utc": m_start.isoformat(),
-            "period_end_utc_exclusive": m_end.isoformat(),
-            "timezone": "America/Sao_Paulo",
-            "calculation_mode": "declarado",
-            "status": wb["status"],
-            "coverage": "comprovada",
-            "origin": "medida",
-            "loss_residual_m3": str(wb["loss_residual_m3"]) if wb["loss_residual_m3"] is not None else f"{residual_target:.3f}",
-            "loss_residual_mm_day": str(wb["loss_residual_mm_day"]) if wb["loss_residual_mm_day"] is not None else "4.5",
-            "missing": [],
-            "problems": [],
-        }
-        db.add(
-            MonthlyBalance(
-                reservoir_id=res.id,
-                user_id=owner.id,
-                year=yr,
-                month=mo,
-                inputs=inputs_payload,
-                result=result_payload,
-                calculation_mode="declarado",
-            )
-        )
-
     db.commit()
-    print(f"Propriedade UFU-MC populada com sucesso: {total_days} dias de leituras.")
+    print(f"Synthetic demo property populated: {total_days} days in the fixture span.")
     print(f"  - Registros de entrada: {len(inlet_readings)}")
     print(f"  - Registros de saída: {len(outlet_readings)}")
     print(f"  - Registros de nível: {len(level_readings)}")
@@ -662,21 +579,22 @@ def main():
     settings = get_settings()
     db = SessionLocal()
     try:
-        url = make_url(settings.database_url)
-        if url.get_backend_name() == "postgresql" and url.database not in {"triton", "triton_demo", "triton_integration_test"}:
-            print(f"Aviso: carregando no banco {url.database}")
-
-        owner = db.query(User).filter_by(email=DEMO_EMAIL).first()
+        try:
+            validate_demo_database(
+                settings.app_env, settings.database_url,
+                db.execute(text("SELECT current_database()")).scalar_one(),
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        revision = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        if revision != "0011_meter_coordinates":
+            raise SystemExit("Seed refused: demo database must be at migration 0011.")
+        owner = select_demo_owner(db, User)
         if not owner:
-            owner = db.query(User).order_by(User.id.asc()).first()
-        if not owner:
-            print("Nenhum usuário cadastrado no banco. Execute scripts/load_demo.py primeiro.")
-            return
-
+            raise SystemExit(f"The {DEMO_EMAIL} account is absent; no other user will be selected.")
         seed_ufu_property_data(db, owner)
     finally:
         db.close()
-
 
 if __name__ == "__main__":
     main()
