@@ -1,6 +1,13 @@
-"""Read CEMIG application tariffs via web scraping of CEMIG's official tariffs page and ANEEL CKAN."""
+"""Extrator puro de tarifas da CEMIG (web scraping da tabela B2 Rural e catálogo ANEEL).
+
+Responsabilidade única: buscar o HTML/JSON da fonte oficial e devolver um
+dicionário estruturado (serializável em JSON) pronto para consumo pelos
+serviços de cálculo de energia e pelas rotas da API, sem acesso a banco de
+dados ou estado da aplicação.
+"""
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
@@ -18,10 +25,16 @@ SOURCE_URL = f"https://dadosabertos.aneel.gov.br/dataset/tarifas-distribuidoras-
 PAGE_SIZE = 1000
 MAX_ROWS = 20000
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+MAX_RATE_PER_KWH = Decimal("10")
+FLAG_KEYS = (("vermelha 2", "vermelha_2"), ("vermelha 1", "vermelha_1"), ("amarela", "amarela"), ("verde", "verde"))
+
+
+class AneelTariffError(ValueError):
+    """Erro de coleta ou estrutura incompatível na fonte tarifária."""
 
 
 class _HtmlTableParser(HTMLParser):
-    """Extract all <table> rows and cells (<td>, <th>) matching the web-scrapping/main.py logic."""
+    """Extrai todas as tabelas (`<table>`, `<tr>`, `<td>`/`<th>`) do HTML."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -65,13 +78,15 @@ class _HtmlTableParser(HTMLParser):
             self._current_cell.append(data)
 
 
-class AneelTariffError(ValueError):
-    pass
-
-
 def _normalized(value) -> str:
     text = unicodedata.normalize("NFKD", str(value or ""))
     return "".join(char for char in text if not unicodedata.combining(char)).casefold().strip()
+
+
+def tariff_flag_key(modality: str | None) -> str | None:
+    """Mapeia a modalidade (ex.: 'Convencional - Bandeira verde') para sua chave padronizada."""
+    normalized = _normalized(modality)
+    return next((key for token, key in FLAG_KEYS if token in normalized), None)
 
 
 def _decimal(value) -> Decimal:
@@ -115,7 +130,7 @@ def _rate_per_kwh(row: dict) -> Decimal:
 
 
 def parse_cemig_application_rows(records: list[dict], *, fetched_at: datetime | None = None) -> list[dict]:
-    """Return only flat, low-voltage application rates; exclude time-of-use rates."""
+    """Filtra e estrutura tarifas convencionais de baixa tensão da CEMIG vindas da ANEEL."""
     fetched_at = fetched_at or datetime.now(timezone.utc)
     if fetched_at.tzinfo is None or fetched_at.utcoffset() is None:
         raise ValueError("fetched_at precisa conter fuso horário")
@@ -132,8 +147,6 @@ def parse_cemig_application_rows(records: list[dict], *, fetched_at: datetime | 
         post = _normalized(row.get("NomPostoTarifario"))
         unit = str(row.get("DscUnidadeTerciaria") or "").strip()
 
-        # The current energy estimator accepts one flat kWh rate. Do not import
-        # demand charges, economic-base rates, high-voltage or time-of-use rows.
         if not str(row_id or "").isdigit():
             continue
         if "cemig" not in agent or "aplica" not in tariff_base:
@@ -166,7 +179,7 @@ def parse_cemig_application_rows(records: list[dict], *, fetched_at: datetime | 
             )
         }
         rows.append({
-            "source_row_id": int(row_id) if str(row_id or "").isdigit() else None,
+            "source_row_id": int(row_id),
             "distributor": str(row.get("SigAgente")).strip(),
             "tariff_class": tariff_class[:80],
             "modality": modality[:80],
@@ -179,13 +192,12 @@ def parse_cemig_application_rows(records: list[dict], *, fetched_at: datetime | 
             "fetched_at": fetched_at.isoformat(),
             "price_scope": "TUSD + TE; antes de impostos e bandeiras tarifárias",
         })
-        if row_id is not None:
-            seen_ids.add(row_id)
+        seen_ids.add(row_id)
     return rows
 
 
 def fetch_cemig_application_rows(*, request_get=None, now: datetime | None = None) -> dict:
-    """Fetch the current CEMIG rows through ANEEL CKAN; never download its full CSV."""
+    """Consulta paginada das tarifas homologadas da CEMIG na API CKAN da ANEEL."""
     now = now or datetime.now(timezone.utc)
     request_get = request_get or httpx.get
     collected: list[dict] = []
@@ -230,8 +242,30 @@ def fetch_cemig_application_rows(*, request_get=None, now: datetime | None = Non
     }
 
 
+def _resolve_published_rate(amount: Decimal, header_unit: str, unit_row: str) -> Decimal | None:
+    """Converte o valor publicado na tabela da CEMIG para R$/kWh."""
+    header = _normalized(header_unit).replace(" ", "")
+    row = _normalized(unit_row).replace(" ", "")
+    per_kwh_label = "r$/kwh" in header or "r$/kwh" in row
+    per_mwh_label = "r$/1000kwh" in row or "r$/mwh" in row or "r$/1000kwh" in header or "r$/mwh" in header
+    if not (per_kwh_label or per_mwh_label):
+        return None
+    if amount < MAX_RATE_PER_KWH:
+        rate = amount
+    elif per_mwh_label:
+        rate = amount / Decimal(1000)
+    else:
+        return None
+    return rate.quantize(Decimal("0.000001")) if rate > 0 else None
+
+
+def _current_month_bounds(moment: datetime) -> tuple[date, date]:
+    local = moment.astimezone(ZoneInfo("America/Sao_Paulo")).date()
+    return local.replace(day=1), local.replace(day=monthrange(local.year, local.month)[1])
+
+
 def parse_cemig_b2_rural_html(html_text: str, *, fetched_at: datetime | None = None) -> list[dict]:
-    """Read published B2 Rural values without inventing validity or unit conversions."""
+    """Extrai os registros da tabela B2 Rural (4 bandeiras) a partir do HTML da CEMIG."""
     fetched_at = fetched_at or datetime.now(timezone.utc)
     if fetched_at.tzinfo is None or fetched_at.utcoffset() is None:
         raise ValueError("fetched_at must include a timezone")
@@ -258,20 +292,29 @@ def parse_cemig_b2_rural_html(html_text: str, *, fetched_at: datetime | None = N
             if amount <= 0:
                 continue
             normalized_flag = _normalized(header)
-            flag_label = next((label for token, label in (("verde", "Bandeira verde"), ("amarela", "Bandeira amarela"), ("vermelha 1", "Bandeira vermelha 1"), ("vermelha 2", "Bandeira vermelha 2")) if token in normalized_flag), f"Faixa {index}")
+            flag_label = next(
+                (label for token, label in (
+                    ("verde", "Bandeira verde"),
+                    ("amarela", "Bandeira amarela"),
+                    ("vermelha 1", "Bandeira vermelha 1"),
+                    ("vermelha 2", "Bandeira vermelha 2"),
+                ) if token in normalized_flag),
+                f"Faixa {index}",
+            )
             header_unit = header
             unit_conflict = "r$/kwh" in _normalized(header_unit) and "r$/1000 kwh" in _normalized(source_unit)
+            value_brl_kwh = _resolve_published_rate(amount, header_unit, source_unit)
+            valid_from, valid_until = _current_month_bounds(fetched_at)
             records.append({
                 "source_row_id": 200 + index,
+                "flag_key": tariff_flag_key(flag_label),
                 "distributor": "CEMIG-D",
                 "tariff_class": "B2 Rural (tarifa-base)",
                 "modality": "Convencional - " + flag_label[:65],
-                # Keep the page value out of the per-kWh field until its unit
-                # and validity are verified against the actual consumer tariff.
-                "value_brl_kwh": None,
+                "value_brl_kwh": str(value_brl_kwh) if value_brl_kwh is not None else None,
                 "published_value": str(amount.quantize(Decimal("0.000001"))),
-                "valid_from": None,
-                "valid_until": None,
+                "valid_from": valid_from.isoformat() if value_brl_kwh is not None else None,
+                "valid_until": valid_until.isoformat() if value_brl_kwh is not None else None,
                 "source_reference": CEMIG_TARIFFS_URL,
                 "source_details": {
                     "table": title, "flag": header, "unit_row": source_unit,
@@ -280,9 +323,9 @@ def parse_cemig_b2_rural_html(html_text: str, *, fetched_at: datetime | None = N
                 },
                 "unit_as_published": source_unit,
                 "unit_conflict": unit_conflict,
-                "import_allowed": False,
+                "import_allowed": value_brl_kwh is not None,
                 "fetched_at": fetched_at.isoformat(),
-                "price_scope": f"{flag_label}; valor publicado; vigencia nao informada",
+                "price_scope": f"{flag_label}; tarifa vigente na data da coleta; antes de impostos",
             })
         if records:
             break
@@ -290,8 +333,9 @@ def parse_cemig_b2_rural_html(html_text: str, *, fetched_at: datetime | None = N
         raise AneelTariffError("The B2 Rural table was not found on the CEMIG tariffs page.")
     return records
 
+
 def scrape_cemig_b2_rural_tariffs(*, request_get=None, now: datetime | None = None) -> dict:
-    """Read the live CEMIG B2 Rural base tariff table."""
+    """Executa o web scraping da página de tarifas vigentes da CEMIG e retorna JSON estruturado."""
     now = now or datetime.now(timezone.utc)
     request_get = request_get or httpx.get
     response = request_get(
@@ -305,9 +349,15 @@ def scrape_cemig_b2_rural_tariffs(*, request_get=None, now: datetime | None = No
         raise AneelTariffError("A resposta da página da CEMIG excede o limite de segurança.")
     html_text = body.decode("utf-8", errors="replace")
     rows = parse_cemig_b2_rural_html(html_text, fetched_at=now)
+    flags = {
+        row["flag_key"]: row["value_brl_kwh"]
+        for row in rows
+        if row.get("flag_key") and row.get("value_brl_kwh") is not None
+    }
     return {
-        "source": "CEMIG - Tarifas vigentes B2 Rural; vigencia nao inferida",
+        "source": "CEMIG - Tarifas vigentes B2 Rural",
         "source_reference": CEMIG_TARIFFS_URL,
         "fetched_at": now.isoformat(),
+        "flags": flags,
         "records": rows,
     }

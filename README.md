@@ -1,10 +1,10 @@
 # Sistema Triton
 
-Aplicação web para acompanhar propriedades rurais, reservatórios, outorgas, hidrômetros e dados de nível, meteorologia, energia e alertas. O front-end usa React/Vite, a API usa FastAPI e os dados persistem em PostgreSQL. Leituras e estimativas mantêm origem e qualidade identificadas; quando faltam dados compatíveis, o sistema informa essa limitação.
+Aplicação web para acompanhar propriedades rurais, reservatórios, outorgas, hidrômetros e dados de nível, meteorologia e energia. O front-end usa React/Vite, a API usa FastAPI e os dados persistem em PostgreSQL. Leituras e estimativas mantêm origem e qualidade identificadas; quando faltam dados compatíveis, o sistema informa essa limitação.
 
 Para começar a integração, consulte a [revisão da Entrega 1](docs/revisao-entrega-1.md), o [guia de preparação para integração](docs/preparacao-integracao.md) e a [referência visual](docs/referencia-visual-abacatepay.md). A matriz de requisitos também está em [docs/matriz-requisitos.md](docs/matriz-requisitos.md).
 
-O [registro da etapa atual](docs/integracoes-etapa-atual.md) apresenta o estado das integrações, testes sintéticos e limites da verificação em PostgreSQL. O [registro anterior](docs/integracoes-verificacao-2026-11-25.md) conserva a evidência histórica. A revisão mais recente é `0011_meter_coordinates`, aplicada ao banco isolado de teste; o banco principal `triton` não foi migrado.
+O [registro da etapa atual](docs/integracoes-etapa-atual.md) apresenta o estado das integrações, testes sintéticos e limites da verificação em PostgreSQL. O [registro anterior](docs/integracoes-verificacao-2026-11-25.md) conserva a evidência histórica. A revisão mais recente é `0012_drop_alerts`.
 
 ## Fontes consultadas e decisões
 
@@ -13,7 +13,7 @@ O [registro da etapa atual](docs/integracoes-etapa-atual.md) apresenta o estado 
 - O importador anual do INMET está implementado, mas aguarda validação com ZIP oficial e não é fonte ao vivo. A consulta sob demanda da tabela B2 Rural na página oficial da CEMIG está implementada; o parser tem testes com fixtures sintéticas, mas a execução atual não foi validada com resposta real. A telemetria física depende de equipamento e protocolo confirmados. O fluxo de PDF é privado, extrai texto local e mantém revisão humana; OCR exige Tesseract e Poppler configurados. Documentos reais ainda não foram validados.
 - O modelo de reservatório assume paredes planas e planta retangular com laterais lineares. KML é validado e armazenado, mas o perímetro não determina a curva cota–volume. KMZ não é extraído.
 - Comparações de hidrômetro preservam o início e fim das leituras. Intervalos que cruzam dias entram como evidência mensal, mas ficam sem atribuição diária; sem leituras elegíveis o volume é ausente, não zero. Sobra de um dia não compensa excesso de outro.
-- As telas normais de hidrômetros, estação/nível e energia não oferecem anexo ou formulário para lançar medições. A tela de energia permite informar uma tarifa e sua vigência; isso cadastra preço, não consumo. Consumo é estimado somente a partir de leituras recebidas dos equipamentos.
+- As telas normais de hidrômetros, estação/nível e energia não oferecem anexo ou formulário para lançar medições ou tarifas manuais. Consumo é estimado somente a partir de leituras recebidas dos equipamentos, e as tarifas vigentes são consultadas e persistidas a partir da fonte oficial da CEMIG.
 - O balanço mensal tem montagem automática condicionada à cobertura verificada nos intervalos revisados, aos limites exatos das leituras de nível e a uma curva cota–volume aprovada. Avaliações manuais seguem separadas e exibem cobertura declarada. Nenhum resultado é uma medição de evaporação.
 
 ## Fluxos de integração desta etapa
@@ -28,7 +28,6 @@ O [registro da etapa atual](docs/integracoes-etapa-atual.md) apresenta o estado 
 - **Uso hídrico** reúne os gráficos da outorga. **Outorga** concentra cadastro, limites e documentos. **Evaporação** mostra a perda estimada, seu histórico e o mapa. `GET /outorgas/{id}/usage/annual?year=AAAA` apresenta volumes mensais parciais e preserva meses sem leitura.
 - A leitura assistida por imagem foi descontinuada: a interface não a oferece e as operações de envio e revisão retornam `410`. As imagens, revisões e leituras já registradas permanecem preservadas; a leitura direta de nível continua disponível.
 - Propriedades: **Excluir propriedade** arquiva o cadastro, preservando leituras, documentos, vínculos e revisões. A lista **Arquivadas** permite restauração; as ações de arquivar/restaurar ficam registradas no histórico.
-- Alertas são avaliados sob demanda; `GET /properties/{id}/alert-evaluations` lista avaliações. A última falha de coleta é sinalizada sem substituir observações anteriores. Não há agendador.
 
 ## Pré-requisitos
 
@@ -160,14 +159,13 @@ O inicializador normal reutiliza um build existente somente quando ele é mais r
 - `GET/POST /level-stations`, `POST /level-stations/{id}/readings`
 - `POST/GET /level-stations/{id}/image-reviews`, `GET /level-image-reviews/{id}`, `GET /level-image-reviews/{id}/image`, `POST /level-image-reviews/{id}/suggestion|calibrate|confirm`, `GET /level-image-reviews/{id}/history`
 - `PUT /properties/{id}/meteorology/station`, `GET /properties/{id}/meteorology`, `POST /properties/{id}/meteorology/sync`
-- `POST /energy/tariffs`, `GET /energy/estimate/{property_id}`, `GET /evaporation/estimate/{property_id}`
-- `GET /dashboard/{property_id}`, `GET /alerts/{property_id}`
-- `POST /alerts/{property_id}/evaluate`, `POST /alerts/{alert_id}/resolve`
+- `POST /energy/tariffs/aneel/cemig/sync/{property_id}`, `GET /energy/tariffs/{property_id}`, `GET /energy/estimate/{property_id}`, `GET /evaporation/estimate/{property_id}`
+- `GET /dashboard/{property_id}`
 - `GET /properties/{id}/water-balance/monthly`, `POST /reservoirs/{id}/water-balance/monthly/automatic`, `GET /reservoirs/{id}/water-balance/source-evidence`
 - `POST /properties/{id}/rainfall-intervals`, `POST /meteorological-observations/{id}/review`, `POST /level-readings/{id}/review`
 - `GET /reservoirs/{reservoir_id}/map-geometry` (perímetro privado do reservatório, com autorização)
 
-Rotas de recursos exigem sessão. Usuário comum só vê a propriedade própria; IDs de outra pessoa retornam 404. Admin pode manter contas e cadastrar propriedade para um usuário pela API. Hidrômetro de entrada sem vínculo ou fora da vigência conserva a leitura como pendente. Medidores de saída não são comparados à outorga. A avaliação de alertas é explícita pela interface/API; `ALERT_STALE_AFTER_HOURS` configura a idade para apontar equipamento sem leitura. Alertas mostram dados registrados, não uma confirmação de conformidade oficial.
+Rotas de recursos exigem sessão. Usuário comum só vê a propriedade própria; IDs de outra pessoa retornam 404. Admin pode manter contas e cadastrar propriedade para um usuário pela API. Hidrômetro de entrada sem vínculo ou fora da vigência conserva a leitura como pendente. Medidores de saída não são comparados à outorga.
 
 ## Mapa de propriedades
 
@@ -177,7 +175,7 @@ Latitude e longitude são campos próprios e opcionais da propriedade, em graus 
 
 No `.env.example` do front-end, `VITE_OSM_TILE_URL` aponta para o padrão HTTPS do OSM. Se a camada base estiver indisponível, a aplicação mantém a lista, os filtros e as posições pendentes utilizáveis. Em telas pequenas, a lista pode ser aberta ou recolhida abaixo do mapa.
 
-O painel da propriedade resume a última leitura observada, a atividade recente, alertas registrados e comparações de outorga somente quando há dias com medições elegíveis. Um mês sem leitura aparece como ausência de volume medido; não é exibido como consumo zero. O estado inicial orienta o cadastro de reservatório, estação e outorga sem preencher campos com medições inventadas.
+O painel da propriedade resume a última leitura observada, a atividade recente e comparações de outorga somente quando há dias com medições elegíveis. Um mês sem leitura aparece como ausência de volume medido; não é exibido como consumo zero. O estado inicial orienta o cadastro de reservatório, estação e outorga sem preencher campos com medições inventadas.
 
 ## Integração meteorológica INMET
 

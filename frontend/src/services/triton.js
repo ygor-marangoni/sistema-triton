@@ -66,11 +66,11 @@ export const waterService = {
   deleteStation: (id) => api.delete(`/level-stations/${id}`),
   readLevel: (id, data) => api.post(`/level-stations/${id}/readings`, data),
   tariffs: (propertyId) => api.get(`/energy/tariffs/${propertyId}`),
-  createTariff: (data) => api.post('/energy/tariffs', data),
-  aneelCemigTariffs: (propertyId) => api.get(`/energy/tariffs/aneel/cemig/catalog/${propertyId}`),
-  importAneelCemigTariff: (data) => api.post('/energy/tariffs/aneel/cemig/import', data),
+  syncCemigTariffs: (propertyId) => api.post(`/energy/tariffs/aneel/cemig/sync/${propertyId}`),
   energy: (propertyId) => api.get(`/energy/estimate/${propertyId}`),
   evaporation: (propertyId) => api.get(`/evaporation/estimate/${propertyId}`),
+  startLiveEvaporation: (propertyId) => api.post(`/properties/${propertyId}/evaporation/live-jobs`),
+  pollLiveEvaporation: (propertyId, jobId, reservoirId = null) => api.get(`/properties/${propertyId}/evaporation/live-jobs/${jobId}`, { params: reservoirId ? { reservoir_id: reservoirId } : {} }),
   recordBalance: (reservoirId, data) => api.post(`/reservoirs/${reservoirId}/water-balance/monthly`, data),
   calculateAutomaticBalance: (reservoirId, year, month) => api.post(`/reservoirs/${reservoirId}/water-balance/monthly/automatic`, null, { params: { year, month } }),
   createOtherOutflow: (reservoirId, data) => api.post(`/reservoirs/${reservoirId}/water-balance/other-outflows`, data),
@@ -85,20 +85,9 @@ export const waterService = {
   reviewPermitDocument: (id, data) => api.post(`/permit-documents/${id}/review`, data),
   extractPermitField: (id, data) => api.post(`/permit-documents/${id}/extract`, data),
   permitDocumentHistory: (id, params = {}) => api.get(`/permit-documents/${id}/history`, { params }),
-  curves: (reservoirId, params = {}) => api.get(`/reservoirs/${reservoirId}/stage-volume-curves`, { params }),
-  createCurve: (reservoirId, data) => api.post(`/reservoirs/${reservoirId}/stage-volume-curves`, data),
-  approveCurve: (id, data) => api.post(`/stage-volume-curves/${id}/approve`, data),
-  curveVolume: (id, level, at) => api.get(`/stage-volume-curves/${id}/volume`, { params: { level, at } }),
-}
-
-export const alertService = {
-  list: (propertyId, status, pagination = {}) => api.get(`/alerts/${propertyId}`, { params: { ...(status ? { status } : {}), ...pagination } }),
-  evaluate: (propertyId) => api.post(`/alerts/${propertyId}/evaluate`),
-  resolve: (alertId, note = null) => api.post(`/alerts/${alertId}/resolve`, { note }),
 }
 
 export const meteorologyService = {
-  get: (propertyId, params = {}) => api.get(`/properties/${propertyId}/meteorology`, { params }),
-  setStation: (propertyId, data) => api.put(`/properties/${propertyId}/meteorology/station`, data),
-  sync: (propertyId, year) => api.post(`/properties/${propertyId}/meteorology/sync`, { year }),
+  startLiveMonthly: (propertyId) => api.post(`/properties/${propertyId}/meteorology/live-jobs`),
+  pollLiveMonthly: (propertyId, jobId) => api.get(`/properties/${propertyId}/meteorology/live-jobs/${jobId}`),
 }

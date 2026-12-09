@@ -11,7 +11,6 @@
 
 /* Custom chevrons and restrained, high-contrast feedback across integrations. */
 .content :is(.field, .integration-field) > select,
-.content .alerts-toolbar select,
 .content .mobile-section-switcher select {
   appearance: none;
   padding-right: 40px !important;
@@ -21,7 +20,6 @@
   background-repeat: no-repeat;
 }
 .content :is(.field, .integration-field) > select:focus,
-.content .alerts-toolbar select:focus,
 .content .mobile-section-switcher select:focus { background-color: #fff; }
 .integration-notice.error, .integration-load-error { border-color: #f1d7d4; color: #8b1e24; }
 .energy-source-error, .map-inline-error { color: #8b1e24 !important; }
@@ -391,7 +389,6 @@
 .energy-source-error, .map-inline-error { color: #8b1e24 !important; }
 .app-dialog-form .app-dialog-error { color: #8b1e24 !important; }
 .content :is(.field, .integration-field) > select,
-.content .alerts-toolbar select,
 .content .mobile-section-switcher select {
   background-color: #fff;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%233c6557' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");

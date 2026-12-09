@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.main import (app, Db, CurrentUser, ensure_outorga, ensure_property,
                       ensure_reservoir, private_media_root, settings)
-from app.models import (AlertEvaluation, BalanceFlowEvidence, Hydrometer, HydrometerOutorgaLink,
+from app.models import (BalanceFlowEvidence, Hydrometer, HydrometerOutorgaLink,
                         HydrometerReading, LevelReading, LevelStation, ManagedDocument,
                         MeteorologicalObservation, MeteorologicalStation, MonthlyBalance,
                         NormalizedTelemetry, Outorga, RecordRevision, Reservoir, StageVolumeCurve,
@@ -605,13 +605,6 @@ def extract_document_field(document_id: int, data: DocumentExtractIn, db: Db, us
 def document_history(document_id: int, db: Db, user: CurrentUser, skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
     doc = document_for_user(db, user, document_id)
     return revision_rows(db, doc.property_id, "permit_document", doc.id, skip, limit)
-
-
-@app.get("/properties/{property_id}/alert-evaluations")
-def list_alert_evaluations(property_id: int, db: Db, user: CurrentUser, skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-    ensure_property(db, property_id, user)
-    rows = db.scalars(select(AlertEvaluation).where(AlertEvaluation.property_id == property_id).order_by(AlertEvaluation.id.desc()).offset(skip).limit(limit)).all()
-    return [{"id": row.id, "user_id": row.user_id, "evaluated_at": row.evaluated_at, "rules": row.rules, "evidence": row.evidence} for row in rows]
 
 
 @app.get("/properties/{property_id}/water-balance/monthly")

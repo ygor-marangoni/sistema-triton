@@ -587,8 +587,8 @@ def main():
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
         revision = db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        if revision != "0011_meter_coordinates":
-            raise SystemExit("Seed refused: demo database must be at migration 0011.")
+        if revision != "0012_drop_alerts":
+            raise SystemExit("Seed refused: demo database must be at migration 0012.")
         owner = select_demo_owner(db, User)
         if not owner:
             raise SystemExit(f"The {DEMO_EMAIL} account is absent; no other user will be selected.")

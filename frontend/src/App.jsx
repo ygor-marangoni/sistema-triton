@@ -1,12 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Activity, AlertCircle, AlertTriangle, ArrowLeftToLine, ArrowRight, ArrowRightToLine, ArrowUpRight, Bell, Check, CloudSun, Droplets, FileText, Gauge, Home, Info, LayoutDashboard, LogOut, MapPin, Paperclip, Plus, RefreshCw, Search, UploadCloud, Waves, Zap } from 'lucide-react'
-import { adminService, alertService, authService, propertyService, waterService } from './services/triton'
+import { Activity, ArrowLeftToLine, ArrowRightToLine, CloudSun, Droplets, FileText, Gauge, Home, LogOut, Paperclip, Plus, Search, Waves, Zap } from 'lucide-react'
+import { adminService, authService, propertyService, waterService } from './services/triton'
 import { errorMessage, mockDataMode } from './api/client'
 import BrandMark from './components/BrandMark'
 import AuthHero from './components/AuthHero'
 import DisclosureSummary from './components/DisclosureSummary'
 import PropertySwitcher from './components/PropertySwitcher'
-import AlertStatusSelect from './components/AlertStatusSelect'
 import ReservoirForm from './components/ReservoirForm'
 import EvaporationTab from './components/EvaporationTab'
 import WaterUseOverview from './components/WaterUseOverview'
@@ -19,7 +18,6 @@ import PropertyCreatePage from './components/PropertyCreatePage'
 import Toast from './components/Toast'
 import MeteorologyTab from './components/MeteorologyTab'
 import { documentErrorMessage } from './components/PermitDocuments'
-import StageCurves from './components/StageCurves'
 import RecordManagement from './components/RecordManagement'
 import { findMapProperty } from './map/mapUtils'
 import { restorePropertySelection, savePropertySelection } from './map/propertySelection'
@@ -42,11 +40,6 @@ function Field({ label, children, hint }) {
 function Message({ kind = 'info', children }) {
   if (!children) return null
   return <div className={`message ${kind}`} role="status">{children}</div>
-}
-
-function AlertSeverityIcon({ severity }) {
-  const Icon = severity === 'critical' ? AlertCircle : severity === 'warning' ? AlertTriangle : Info
-  return <Icon className="alert-glyph" size={17} strokeWidth={2} aria-hidden="true" />
 }
 
 function dashboardActivity(dashboard) {
@@ -97,10 +90,6 @@ function App() {
   const [outorgas, setOutorgas] = useState([])
   const [meters, setMeters] = useState([])
   const [stations, setStations] = useState([])
-  const [tariffs, setTariffs] = useState([])
-  const [energy, setEnergy] = useState(null)
-  const [balance, setBalance] = useState(null)
-  const [recentAlerts, setRecentAlerts] = useState([])
   const [propertyLoading, setPropertyLoading] = useState(false)
   const [propertyLoadError, setPropertyLoadError] = useState('')
   const [propertyFailures, setPropertyFailures] = useState({})
@@ -139,14 +128,14 @@ function App() {
     setPropertyLoading(true)
     setPropertyLoadError('')
     setPropertyFailures({})
-    setDashboard(null); setOutorgas([]); setMeters([]); setStations([]); setTariffs([]); setEnergy(null); setBalance(null); setRecentAlerts([])
+    setDashboard(null); setOutorgas([]); setMeters([]); setStations([])
     try {
       const results = await Promise.allSettled([
-        propertyService.dashboard(id), waterService.outorgas(id), waterService.meters(id), waterService.stations(id), waterService.tariffs(id), waterService.energy(id), waterService.evaporation(id), alertService.list(id, 'open'),
+        propertyService.dashboard(id), waterService.outorgas(id), waterService.meters(id), waterService.stations(id),
       ])
       if (!isCurrent()) return
-      const keys = ['painel', 'outorgas', 'hidrômetros', 'estações', 'tarifas', 'energia', 'balanço', 'alertas']
-      const setters = [setDashboard, setOutorgas, setMeters, setStations, setTariffs, setEnergy, setBalance, setRecentAlerts]
+      const keys = ['painel', 'outorgas', 'hidrômetros', 'estações']
+      const setters = [setDashboard, setOutorgas, setMeters, setStations]
       const failures = {}
       results.forEach((result, index) => {
         if (result.status === 'fulfilled') setters[index](result.value.data)
@@ -176,7 +165,6 @@ function App() {
     savePropertySelection(localSelectionStorage(), user.id, selected.id)
   }, [user?.id, selected?.id])
   useEffect(() => {
-    setRecentAlerts([])
     if (selectedPropertyId) refreshProperty(selectedPropertyId).catch(() => {})
     else setPropertyLoading(false)
     return () => { propertyRequestRef.current.invalidate() }
@@ -198,7 +186,7 @@ function App() {
   }
 
   async function signOut() {
-    try { await authService.logout() } finally { setUser(null); setSelected(null); setProperties([]); setDashboard(null); setRecentAlerts([]) }
+    try { await authService.logout() } finally { setUser(null); setSelected(null); setProperties([]); setDashboard(null) }
   }
 
   async function saveReservoir(data) {
@@ -258,7 +246,6 @@ function App() {
     ] },
     { label: 'Gestão', items: [
       { label: 'Energia', Icon: Zap },
-      { label: 'Alertas', Icon: Bell },
     ] },
   ]
   const navigateTo = (label) => {
@@ -291,7 +278,7 @@ function App() {
   if (reservoirFormOpen && selected) return <ReservoirForm userId={user.id} propertyId={selected.id} property={selected} onOpenChange={setReservoirModalOpen} busy={busy} error={error} onSave={saveReservoir} />
 
   const propertyDataPending = propertyLoading || propertyDataId !== selectedPropertyId
-  const tabDependencies = { 'Evaporação': ['balanço'], 'Uso hídrico': ['outorgas', 'painel'], 'Outorga': ['outorgas', 'painel'], 'Hidrômetros': ['hidrômetros', 'outorgas', 'painel'], 'Estação / nível': ['estações', 'painel'], 'Energia': ['tarifas', 'energia'] }
+  const tabDependencies = { 'Uso hídrico': ['outorgas', 'painel'], 'Outorga': ['outorgas', 'painel'], 'Hidrômetros': ['hidrômetros', 'outorgas', 'painel'], 'Estação / nível': ['estações', 'painel'] }
   const tabFailures = (tabDependencies[tab] || []).filter((key) => propertyFailures[key])
   const tabLoadError = tabFailures.map((key) => `${key}: ${propertyFailures[key]}`).join(' · ')
   const propertyDataReady = !propertyDataPending && !tabLoadError
@@ -308,7 +295,7 @@ function App() {
   <div className="content"><div className="toast-stack"><Toast kind="error" message={error} onDismiss={setError} /><Toast message={notice} onDismiss={setNotice} /></div>
   <div className="mobile-workspace-switcher"><PropertySwitcher properties={properties} selected={selected} collapsed={false} onSelect={(property) => { setSelected(property); setPropertyEditorOpenFor(null); setTab('Início'); setError(''); setNotice('') }} onCreate={() => { setSelected(null); setPropertyEditorOpenFor(null); setTab('Cadastro'); setError(''); setNotice('') }} /></div>
   <nav className="mobile-navigation" aria-label="Navegação principal"><div className="mobile-nav-scroll">{navGroups.flatMap((group) => group.items).map(({ label, Icon }) => { const active = tab === label || (label === 'Início' && tab === 'Cadastro'); return <button type="button" key={label} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined} disabled={!selected && label !== 'Início'} onClick={() => navigateTo(label)}><Icon size={18} aria-hidden="true" /><span>{label}</span></button> })}</div></nav>
-  {tab === 'Início' && <Suspense fallback={<div className="overview-loading"><span className="spinner" />Carregando início…</div>}><PropertyMapPage isDemo={user.email === "demo@example.com"} properties={properties} selectedProperty={selected} dashboard={dashboard} meters={propertyFailures['hidrômetros'] ? null : meters} outorgas={propertyFailures.outorgas ? null : outorgas} alerts={propertyFailures.alertas ? null : recentAlerts} latestActivity={latestActivity} propertyDataPending={propertyDataPending} propertyLoadError={propertyLoadError} onNavigate={navigateTo} onOpenProperty={(property) => { setSelected(property); setPropertyEditorOpenFor(null); setTab('Início') }} onEditProperty={(property) => { setSelected(property); setTab('Início'); setPropertyEditorOpenFor(property.id) }} onAddProperty={() => { setSelected(null); setPropertyEditorOpenFor(null); setTab('Cadastro') }} onPropertyUpdated={(updated) => { setProperties((items) => items.map((item) => item.id === updated.id ? { ...item, ...updated } : item)); setSelected((current) => current?.id === updated.id ? { ...current, ...updated } : current) }} /></Suspense>}
+  {tab === 'Início' && <Suspense fallback={<div className="overview-loading"><span className="spinner" />Carregando início…</div>}><PropertyMapPage isDemo={user.email === "demo@example.com"} properties={properties} selectedProperty={selected} dashboard={dashboard} meters={propertyFailures['hidrômetros'] ? null : meters} outorgas={propertyFailures.outorgas ? null : outorgas} latestActivity={latestActivity} propertyDataPending={propertyDataPending} propertyLoadError={propertyLoadError} onNavigate={navigateTo} onOpenProperty={(property) => { setSelected(property); setPropertyEditorOpenFor(null); setTab('Início') }} onEditProperty={(property) => { setSelected(property); setTab('Início'); setPropertyEditorOpenFor(property.id) }} onAddProperty={() => { setSelected(null); setPropertyEditorOpenFor(null); setTab('Cadastro') }} onPropertyUpdated={(updated) => { setProperties((items) => items.map((item) => item.id === updated.id ? { ...item, ...updated } : item)); setSelected((current) => current?.id === updated.id ? { ...current, ...updated } : current) }} /></Suspense>}
   {!selected && tab === 'Cadastro' ? <PropertyCreatePage busy={busy} onCancel={() => { setSelected(restorePropertySelection(localSelectionStorage(), user.id, properties)); setTab('Início') }} onSubmit={submit((f) => propertyService.create({ name: f.get('name'), cep: f.get('cep'), city: f.get('city'), state: f.get('state').toUpperCase(), latitude: f.get('latitude') === '' ? null : Number(f.get('latitude')), longitude: f.get('longitude') === '' ? null : Number(f.get('longitude')) }), 'Propriedade cadastrada.')}>
     {user.role === 'admin' && <AdminPanel busy={busy} />}
   </PropertyCreatePage> : selected ? <>
@@ -318,16 +305,14 @@ function App() {
       <PropertyEditor key={selected.id} property={selected} busy={busy} open={propertyEditorOpenFor === selected.id} onOpenChange={(isOpen) => setPropertyEditorOpenFor(isOpen ? selected.id : null)} onArchive={() => archiveProperty(selected.id)} onSave={submit((f) => propertyService.update(selected.id, { name: f.get('name'), cep: f.get('cep'), city: f.get('city'), state: f.get('state').toUpperCase(), latitude: f.get('latitude') === '' ? null : Number(f.get('latitude')), longitude: f.get('longitude') === '' ? null : Number(f.get('longitude')) }), 'Dados da propriedade atualizados.')} />
       {!propertyLoadError && propertyDataPending ? <div className="dashboard-loading"><span className="spinner" />Carregando registros desta propriedade…</div> : propertyLoadError ? <div className="dashboard-error" role="alert"><div><b>Não foi possível carregar o painel</b><p>{propertyLoadError}</p></div><button className="button secondary" onClick={() => refreshProperty(selected.id).catch(() => {})}>Tentar novamente</button></div> : <ReservoirBanner hasReservoirs={Boolean(dashboard?.reservoirs?.length)} onAddReservoir={() => setReservoirModalOpen(true)} />}
     </>}
-    {tab !== 'Início' && !['Meteorologia', 'Alertas'].includes(tab) && (!propertyDataReady && (tabLoadError ? <div className="dashboard-error" role="alert"><div><b>Não foi possível carregar os dados desta seção</b><p>{tabLoadError}</p></div><button className="button secondary" onClick={() => refreshProperty(selected.id).catch(() => {})}>Tentar novamente</button></div> : <div className="dashboard-loading"><span className="spinner" />Carregando registros desta propriedade…</div>))}
-    {propertyDataReady && tab === 'Evaporação' && <EvaporationTab key={selected.id} propertyId={selected.id} property={selected} meters={meters} reservoirs={dashboard?.reservoirs || []} metersError={Boolean(propertyFailures['hidrômetros'])} reservoirsError={Boolean(propertyFailures.painel)} balance={balance} onNavigate={navigateTo} onUpdated={() => refreshProperty(selected.id)} />}
+    {!['Início', 'Meteorologia', 'Evaporação', 'Energia'].includes(tab) && (!propertyDataReady && (tabLoadError ? <div className="dashboard-error" role="alert"><div><b>Não foi possível carregar os dados desta seção</b><p>{tabLoadError}</p></div><button className="button secondary" onClick={() => refreshProperty(selected.id).catch(() => {})}>Tentar novamente</button></div> : <div className="dashboard-loading"><span className="spinner" />Carregando registros desta propriedade…</div>))}
+    {tab === 'Evaporação' && <EvaporationTab key={selected.id} propertyId={selected.id} property={selected} meters={meters} reservoirs={dashboard?.reservoirs || []} metersError={Boolean(propertyFailures['hidrômetros'])} reservoirsError={Boolean(propertyFailures.painel)} onNavigate={navigateTo} onAddReservoir={() => setReservoirModalOpen(true)} />}
     {propertyDataReady && tab === 'Uso hídrico' && <div className="monitor-page water-use-page"><header className="monitor-heading"><div><h2>Uso hídrico</h2><p>Acompanhe os registros e limites da sua outorga.</p></div></header><WaterUseOverview key={selected.id} loadError={propertyFailures.outorgas || propertyFailures.painel} isDemo={user.email === 'demo@example.com'} outorgas={outorgas} comparisons={dashboard?.monthly_comparisons || []} dashboard={dashboard} onNavigate={navigateTo} /></div>}
-    {tab === 'Meteorologia' && <MeteorologyTab key={selected.id} propertyId={selected.id} />}
+    {tab === 'Meteorologia' && <MeteorologyTab key={selected.id} propertyId={selected.id} property={selected} />}
     {propertyDataReady && tab === 'Outorga' && <GrantTab dashboard={dashboard} outorgas={mockDataMode ? outorgas : outorgas.filter((item) => !item.is_demo)} comparisons={dashboard?.monthly_comparisons || []} selected={selected} busy={busy} onCreate={submit((f) => { const demands = months.map((_, i) => { const rawExtracted = f.get(`extracted_${i}`); let extracted_values = null; if (rawExtracted) { try { extracted_values = JSON.parse(rawExtracted) } catch { extracted_values = null } } return { month: i + 1, max_flow_m3_h: Number(f.get(`flow_${i}`)), daily_hours: Number(f.get(`hours_${i}`)), authorized_days: Number(f.get(`days_${i}`)), monthly_volume_m3: Number(f.get(`volume_${i}`)), extracted_values } }); const docId = f.get('document_id'); return waterService.createOutorga({ property_id: selected.id, document_id: docId ? Number(docId) : null, name: f.get('outorga_name'), permit_number: f.get('permit_number'), issued_on: f.get('issued_on'), valid_from: f.get('valid_from'), valid_until: f.get('valid_until'), water_body: f.get('water_body'), municipality: f.get('municipality'), coordinates_gms: f.get('coordinates_gms'), state: f.get('state').toUpperCase(), irrigated_area_ha: Number(f.get('irrigated_area_ha')), demands }) }, 'Outorga com 12 demandas cadastrada.')} onRefresh={() => refreshProperty(selected.id)} onUpdate={async (outorgaId, month, data) => { setBusy(true); setError(''); try { await waterService.updateDemand(outorgaId, month, data); await refreshProperty(selected.id); setNotice('Limite mensal atualizado; revisão registrada no histórico.') } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) } }} />}
     {propertyDataReady && tab === 'Hidrômetros' && <HydrometerTab property={selected} meters={meters} outorgas={outorgas} dashboard={dashboard} busy={busy} onAddReservoir={() => setReservoirModalOpen(true)} onCreateMeter={submit((f) => waterService.createMeter({ reservoir_id: Number(f.get('reservoir_id')), outorga_id: null, name: f.get('name'), kind: f.get('kind'), rated_power_kw: f.get('rated_power_kw') ? Number(f.get('rated_power_kw')) : null, rated_power_cv: f.get('rated_power_cv') ? Number(f.get('rated_power_cv')) : null, latitude: f.get('latitude') ? Number(f.get('latitude')) : null, longitude: f.get('longitude') ? Number(f.get('longitude')) : null }), 'Hidrômetro cadastrado. Associe a outorga com sua vigência no histórico do hidrômetro.')} onUpdated={() => refreshProperty(selected.id)} />}
     {propertyDataReady && tab === 'Estação / nível' && <LevelTab propertyId={selected.id} error={error} onClearError={() => setError('')} reservoirs={dashboard?.reservoirs || []} stations={stations} dashboard={dashboard} busy={busy} onAddReservoir={() => setReservoirModalOpen(true)} onConfirmed={() => refreshProperty(selected.id)} onUpdateStation={(id, data) => changeStation(() => waterService.updateStation(id, data), 'Estação atualizada.')} onDeleteStation={(id) => changeStation(() => waterService.deleteStation(id), 'Estação excluída.')} onCreate={submit((f) => waterService.createStation({ reservoir_id: Number(f.get('reservoir_id')), name: f.get('name'), minimum_m: Number(f.get('minimum_m')), maximum_m: Number(f.get('maximum_m')) }), 'Estação cadastrada.')} />}
-    {propertyDataReady && tab === 'Energia' && <EnergyTab tariffs={tariffs} energy={energy} selected={selected} busy={busy} onUpdated={() => refreshProperty(selected.id)} onCreate={submit((f) => waterService.createTariff({ property_id: selected.id, distributor: f.get('distributor'), tariff_class: f.get('tariff_class'), modality: f.get('modality'), locality: f.get('locality') || null, value_brl_kwh: Number(f.get('value_brl_kwh')), valid_from: f.get('valid_from'), valid_until: f.get('valid_until') || null, source: 'manual' }), 'Tarifa manual cadastrada.')} />}
-    {propertyDataReady && tab === 'Estação / nível' && <StageCurves key={selected.id} isDemo={mockDataMode || user.email === 'demo@example.com'} reservoirs={dashboard?.reservoirs || []} />}
-    {tab === 'Alertas' && <AlertsTab key={selected.id} propertyId={selected.id} onUpdated={refreshProperty} />}
+    {tab === 'Energia' && <EnergyTab key={selected.id} selected={selected} busy={busy} />}
     </section>
   </> : null}
   </div></main></div>
@@ -508,62 +493,82 @@ const ENERGY_FLAGS = [
   { key: 'vermelha_2', label: 'Bandeira vermelha 2', badgeClass: 'is-red-2', match: 'vermelha 2' },
 ]
 
-function EnergyTab({ tariffs, energy, selected, busy, onCreate, onUpdated }) {
-  const [catalog, setCatalog] = useState(null)
+function isTariffCostEligible(tariff, demoProperty) {
+  if (demoProperty || !tariff || tariff.source === 'simulada' || tariff.source_details?.synthetic) return false
+  if (tariff.source === 'manual') return true
+  const ref = String(tariff.source_reference || '')
+  if (ref.includes('dadosabertos.aneel.gov.br') || ref.includes('cemig.com.br')) return true
+  return tariff.source === 'aneel_cemig'
+}
+
+function EnergyTab({ tariffs: tariffsProp, energy: energyProp, selected, busy }) {
+  const [liveEnergy, setLiveEnergy] = useState(energyProp ?? null)
+  const [loading, setLoading] = useState(energyProp === undefined)
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [catalogError, setCatalogError] = useState('')
-  const [selectedRate, setSelectedRate] = useState('')
-  const [importing, setImporting] = useState(false)
-  const [importMessage, setImportMessage] = useState('')
-  const [importError, setImportError] = useState('')
+  const [syncMessage, setSyncMessage] = useState('')
+
+  const loadLiveEnergy = useCallback(async (manual = false) => {
+    if (!selected?.id) return
+    if (manual) { setCatalogLoading(true); setSyncMessage('') }
+    else setLoading(true)
+    setCatalogError('')
+    try {
+      const { data } = await waterService.energy(selected.id)
+      setLiveEnergy(data)
+      if (data.tariff_error) setCatalogError(data.tariff_error)
+      else if (manual) setSyncMessage('Tarifas vigentes da CEMIG consultadas em tempo real.')
+    } catch (err) {
+      setCatalogError(errorMessage(err))
+    } finally {
+      setLoading(false)
+      setCatalogLoading(false)
+    }
+  }, [selected?.id])
+
+  useEffect(() => {
+    if (energyProp === undefined && selected?.id) {
+      loadLiveEnergy(false)
+    }
+  }, [energyProp, selected?.id, loadLiveEnergy])
+
+  const energy = energyProp !== undefined ? energyProp : liveEnergy
+  const tariffs = tariffsProp !== undefined ? tariffsProp : (energy?.live_tariffs || [])
   const demoProperty = Boolean(energy?.is_demo || String(selected?.name || '').startsWith('[DEMO] '))
-
-  async function loadOfficialRates() {
-    setCatalogLoading(true); setCatalogError(''); setImportMessage(''); setImportError('')
-    try {
-      const { data } = await waterService.aneelCemigTariffs(selected.id)
-      setCatalog(data); setSelectedRate('')
-    } catch (error) { setCatalogError(errorMessage(error)) }
-    finally { setCatalogLoading(false) }
-  }
-
-  async function importRate() {
-    if (!selectedRate) return
-    setImporting(true); setImportMessage(''); setImportError('')
-    try {
-      await waterService.importAneelCemigTariff({ property_id: selected.id, source_row_id: Number(selectedRate) })
-      await onUpdated?.()
-      setImportMessage('Tarifa homologada adicionada a esta propriedade.')
-    } catch (error) { setImportError(errorMessage(error)) }
-    finally { setImporting(false) }
-  }
 
   const kwhValue = energy?.energy_kwh != null && Number.isFinite(Number(energy.energy_kwh)) ? Number(energy.energy_kwh) : null
   const flagCards = ENERGY_FLAGS.map((flag) => {
-    const catalogMatch = (catalog?.records || []).find((r) => r.import_allowed !== false && r.valid_from && String(r.modality || '').toLowerCase().includes(flag.match))
-    const savedMatch = !demoProperty && (tariffs || []).find((t) => (t.source === 'manual' || (t.source === 'aneel_cemig' && String(t.source_reference || '').includes('dadosabertos.aneel.gov.br'))) && String(t.modality || '').toLowerCase().includes(flag.match))
+    const backendFlag = !demoProperty ? energy?.flag_costs?.[flag.key] : null
+    const savedMatch = !demoProperty ? (tariffs || []).find((t) => isTariffCostEligible(t, demoProperty) && isTariffValidForPeriod(t, energy?.period) && String(t.modality || '').toLowerCase().includes(flag.match)) : null
     const fallbackRate = !demoProperty && flag.key === 'verde' && energy?.tariff_brl_kwh != null ? Number(energy.tariff_brl_kwh) : null
-    const rate = !demoProperty && catalogMatch?.value_brl_kwh != null
-      ? Number(catalogMatch.value_brl_kwh)
+    const rate = backendFlag?.rate_brl_kwh != null
+      ? Number(backendFlag.rate_brl_kwh)
       : savedMatch?.value_brl_kwh != null
         ? Number(savedMatch.value_brl_kwh)
         : fallbackRate
     const sampleRate = mockDataMode ? energy?.mock_rates?.[flag.key] ?? rate : rate
     const validRate = sampleRate != null && Number.isFinite(sampleRate) ? sampleRate : null
-    const cost = kwhValue != null && validRate != null ? kwhValue * validRate : null
+    const cost = backendFlag?.cost_brl != null && Number.isFinite(Number(backendFlag.cost_brl))
+      ? Number(backendFlag.cost_brl)
+      : (kwhValue != null && validRate != null ? kwhValue * validRate : null)
     return { ...flag, rate: validRate, cost }
   })
 
-  const catalogImportable = (catalog?.records || []).filter((rate) => rate.import_allowed !== false && rate.valid_from)
-  const sourceLabel = (source) => source === 'manual' ? 'Cadastro manual' : source === 'aneel_cemig' ? 'CEMIG tarifas vigentes' : source
+  const sourceLabel = (source) => source === 'manual' ? 'Cadastro manual' : 'CEMIG tarifas vigentes (tempo real)'
+  const formatRate = (value) => `R$ ${Number(value).toLocaleString('pt-BR', { minimumFractionDigits: 5, maximumFractionDigits: 6 })}`
+
+  if (loading && !energy) {
+    return <div className="dashboard-loading"><span className="spinner" />Consultando consumo das bombas e tarifas vigentes da CEMIG em tempo real…</div>
+  }
+
   return <div className="monitor-page energy-page">
-    <header className="monitor-heading energy-heading"><div><p className="eyebrow">ENERGIA</p><h2>Cobrança de energia</h2><p>Acompanhe o consumo estimado e as tarifas aplicáveis.</p></div></header>
-    <div className="monitor-section-heading energy-summary-heading"><div><h3>Resumo do período</h3><p>O custo aparece quando há consumo estimado e tarifa vigente.</p></div>{energy?.period?.start && energy?.period?.end && <span>{energy.period.start.split('-').reverse().join('/')} a {energy.period.end.split('-').reverse().join('/')}</span>}</div>
+    <header className="monitor-heading energy-heading"><div><p className="eyebrow">ENERGIA</p><h2>Cobrança de energia</h2><p>Consumo estimado das bombas cruzado em tempo de execução com as tarifas vigentes da CEMIG.</p></div></header>
+    <div className="monitor-section-heading energy-summary-heading"><div><h3>Resumo do período</h3><p>O custo é calculado ao vivo a partir do scraping da tabela B2 Rural vigente.</p></div>{energy?.period?.start && energy?.period?.end && <span>{energy.period.start.split('-').reverse().join('/')} a {energy.period.end.split('-').reverse().join('/')}</span>}</div>
     <div className="energy-kpis energy-kpis-single">
       <article className="energy-kpi"><span className="energy-icon"><Zap size={18} strokeWidth={1.9} aria-hidden="true" /></span><div><span className="metric-label">ENERGIA ESTIMADA</span><strong>{energy?.energy_kwh == null ? 'Sem estimativa' : `${number(energy.energy_kwh, 2)} kWh`}</strong><small>{energy?.energy_kwh == null ? 'A estimativa depende da potência e das leituras recebidas.' : 'Calculada a partir das horas de operação das bombas no mês.'}</small></div></article>
     </div>
     <section className="energy-flags-section" aria-label="Tarifas e custos por bandeira tarifária">
-      <div className="monitor-section-heading"><div><h3>Custo estimado por bandeira tarifária</h3><p>{mockDataMode ? 'Consumo e preços fictícios para conferir a interface.' : 'Cenários sobre a tarifa-base CEMIG B2 Rural, sem benefício de irrigação.'}</p></div></div>
+      <div className="monitor-section-heading"><div><h3>Custo estimado por bandeira tarifária</h3><p>{mockDataMode ? 'Consumo e preços fictícios para conferir a interface.' : 'Cenários sobre a tarifa-base CEMIG B2 Rural consultada em tempo de execução.'}</p></div></div>
       <div className="energy-flags-grid">
         {flagCards.map((flag) => (
           <article className={`energy-flag-card ${flag.badgeClass}`} key={flag.key}>
@@ -577,7 +582,7 @@ function EnergyTab({ tariffs, energy, selected, busy, onCreate, onUpdated }) {
             </div>
             <div className="energy-flag-rate">
               <span>Tarifa aplicável</span>
-              <b>{flag.rate == null ? 'Sem tarifa para o período' : `R$ ${Number(flag.rate).toLocaleString('pt-BR', { minimumFractionDigits: 5, maximumFractionDigits: 6 })} / kWh`}</b>
+              <b>{flag.rate == null ? 'Sem tarifa para o período' : `${formatRate(flag.rate)} / kWh`}</b>
             </div>
           </article>
         ))}
@@ -591,64 +596,15 @@ function EnergyTab({ tariffs, energy, selected, busy, onCreate, onUpdated }) {
       </section>
       <section className="plain-panel energy-panel">
         <div className="energy-panel-heading"><span className="energy-panel-icon"><FileText size={17} strokeWidth={1.9} aria-hidden="true" /></span><div><p className="eyebrow">TARIFAS</p><h3>Origem e vigência</h3></div></div>
-        {tariffs.length ? <div className="energy-tariff-list">{tariffs.map((tariff) => { const costEligible = !demoProperty && (tariff.source === 'manual' || tariff.source === 'aneel_cemig' && String(tariff.source_reference || '').includes('dadosabertos.aneel.gov.br')); return <div key={tariff.id} className="energy-tariff-row"><div><b>{tariff.distributor} · {tariff.tariff_class}</b><span>{tariff.modality}{tariff.locality ? ` · ${tariff.locality}` : ''}</span><small>{costEligible ? `Vigência ${tariff.valid_from} a ${tariff.valid_until || 'sem fim informado'} · ${sourceLabel(tariff.source)}` : (demoProperty && tariff.source === 'manual' ? 'Tarifa demonstrativa antiga; fora dos cálculos.' : 'Importação anterior precisa de revisão; não usada no custo.')}</small></div><strong>{costEligible ? brl(tariff.value_brl_kwh) : 'A revisar'}{costEligible && <small>por kWh</small>}</strong></div> })}</div> : <div className="energy-empty"><FileText size={17} strokeWidth={1.8} aria-hidden="true" /><span><b>Nenhuma tarifa cadastrada</b><small>Busque a tarifa oficial ou informe a que consta na sua conta.</small></span></div>}
+        {tariffs.length ? <div className="energy-tariff-list">{tariffs.map((tariff, idx) => { const costEligible = isTariffCostEligible(tariff, demoProperty); return <div key={tariff.id ?? tariff.source_row_id ?? idx} className="energy-tariff-row"><div><b>{tariff.distributor} · {tariff.tariff_class}</b><span>{tariff.modality}{tariff.locality ? ` · ${tariff.locality}` : ''}</span><small>{costEligible ? `Vigência ${tariff.valid_from} a ${tariff.valid_until || 'sem fim informado'} · ${sourceLabel(tariff.source)}` : (demoProperty && tariff.source === 'manual' ? 'Tarifa demonstrativa antiga; fora dos cálculos.' : 'Importação anterior precisa de revisão; não usada no custo.')}</small></div><strong>{costEligible ? formatRate(tariff.value_brl_kwh) : 'A revisar'}{costEligible && <small>por kWh</small>}</strong></div> })}</div> : <div className="energy-empty"><FileText size={17} strokeWidth={1.8} aria-hidden="true" /><span><b>Nenhuma tarifa disponível</b><small>Execute uma nova consulta oficial à CEMIG para obter os valores vigentes.</small></span></div>}
       </section>
     </div>
-    <section className="energy-source-panel"><div className="energy-source-heading"><div><h3>Tarifas publicadas pela CEMIG &middot; B2 Rural</h3><p>A fonte atual não confirma unidade e vigência para cadastro.</p></div><button type="button" className="button secondary" disabled={catalogLoading || importing} onClick={loadOfficialRates}>{catalogLoading ? 'Consultando...' : catalog ? 'Atualizar catálogo' : 'Consultar tarifas oficiais'}</button></div>
+    <section className="energy-source-panel"><div className="energy-source-heading"><div><h3>Tarifas vigentes CEMIG &middot; B2 Rural</h3><p>Consulta executada ao vivo na página oficial da CEMIG (sem armazenamento em banco de dados).</p></div><button type="button" className="button secondary" disabled={catalogLoading || busy} onClick={() => loadLiveEnergy(true)}>{catalogLoading ? 'Consultando…' : 'Consultar tarifas oficiais'}</button></div>
       {catalogError && <p className="energy-source-error" role="alert">{catalogError}</p>}
-      {catalog && (catalogImportable.length ? <div className="energy-source-import"><Field label="Bandeira e vigência"><select value={selectedRate} onChange={(event) => setSelectedRate(event.target.value)}><option value="">Selecione uma tarifa com vigência confirmada</option>{catalogImportable.map((rate) => <option key={rate.source_row_id} value={rate.source_row_id}>{rate.distributor} &middot; {rate.tariff_class} ({rate.modality}) &middot; {brl(rate.value_brl_kwh)}/kWh &middot; {rate.valid_from} a {rate.valid_until || 'sem fim informado'}</option>)}</select></Field><button type="button" className="button primary" disabled={!selectedRate || importing || busy} onClick={importRate}>{importing ? 'Salvando...' : 'Usar tarifa selecionada'}</button><small>B2 Rural e tarifa-base; o benefício de irrigação depende de elegibilidade e horário registrados. Bandeiras são cenários.</small></div> : <div className="energy-source-import"><p>Valores publicados para B2 Rural. Unidade da tabela diverge do cabeçalho e a vigência nao foi informada; importação bloqueada.</p><ul>{catalog.records.map((rate) => <li key={rate.source_row_id}>{rate.modality}: R$ {Number(rate.published_value).toLocaleString('pt-BR')} &middot; unidade: {rate.unit_as_published || 'não informada'}</li>)}</ul><small>Coleta: {catalog.fetched_at}. Os valores exibidos não alimentam o cálculo de custo.</small></div>)}
-      {importError && <p className="energy-source-error" role="alert">{importError}</p>}{importMessage && <p className="energy-source-success" role="status">{importMessage}</p>}
+      {syncMessage && <p className="energy-source-success" role="status">{syncMessage}</p>}
     </section>
-    <details className="form-disclosure energy-disclosure"><DisclosureSummary><Plus size={15} strokeWidth={2} aria-hidden="true" />Informar tarifa da conta</DisclosureSummary><form className="form-content" onSubmit={onCreate}><div className="form-grid"><Field label="Distribuidora"><input name="distributor" required defaultValue="CEMIG" /></Field><Field label="Classe / subclasse"><input name="tariff_class" required placeholder="Como consta na conta" /></Field><Field label="Modalidade"><input name="modality" required placeholder="Convencional" /></Field><Field label="Localidade"><input name="locality" /></Field><Field label="Valor R$/kWh"><input type="number" name="value_brl_kwh" min="0.000001" step="0.000001" required /></Field><Field label="Início da vigência"><input type="date" name="valid_from" required /></Field><Field label="Fim da vigência"><input type="date" name="valid_until" /></Field></div><p className="energy-manual-help">Este cadastro guarda o preço e sua vigência. O consumo vem das leituras recebidas dos equipamentos.</p><div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={(event) => { event.currentTarget.form.reset(); event.currentTarget.closest('details').open = false }}>Cancelar</button><button className="button primary" disabled={busy}>Salvar tarifa</button></div></form></details>
   </div>
 }
 
-function AlertsTab({ propertyId, onUpdated }) {
-  const [alerts, setAlerts] = useState([])
-  const [filter, setFilter] = useState('open')
-  const [page, setPage] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const load = useCallback(async () => {
-    setLoading(true)
-    try { const { data } = await alertService.list(propertyId, filter, { skip: page * 50, limit: 50 }); setAlerts(data); setError('') }
-    catch (e) { setError(errorMessage(e)) } finally { setLoading(false) }
-  }, [filter, propertyId, page])
-  useEffect(() => { load() }, [load])
-
-  async function evaluate() {
-    setBusy(true); setError(''); setNotice('')
-    try {
-      const { data } = await alertService.evaluate(propertyId)
-      setNotice(`Avaliação concluída: ${data.created} novo(s), ${data.reopened} reaberto(s), ${data.automatically_resolved} condição(ões) resolvida(s) automaticamente.`)
-      await onUpdated(propertyId)
-      await load()
-    } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
-  }
-
-  async function resolve(alertId) {
-    setBusy(true); setError(''); setNotice('')
-    try { await alertService.resolve(alertId); setNotice('Alerta marcado como resolvido.'); await onUpdated(propertyId); await load() }
-    catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
-  }
-
-  return <div className="monitor-page alerts-page"><header className="monitor-heading"><div><p className="eyebrow">ACOMPANHAMENTO</p><h2>Alertas e pendências</h2><p>Consulte as condições identificadas nos registros da propriedade.</p></div><button className="button primary" onClick={evaluate} disabled={busy}><RefreshCw size={16} strokeWidth={1.9} aria-hidden="true" />{busy ? 'Avaliando…' : 'Avaliar dados atuais'}</button></header>
-    <div className="alerts-toolbar"><div className="alerts-filter-label"><span>Exibir</span><AlertStatusSelect value={filter} onChange={(value) => { setFilter(value); setPage(0) }} /></div></div>
-    <Message kind="error">{error}</Message><div className="toast-stack"><Toast message={notice} onDismiss={setNotice} /></div>
-    {loading ? <div className="empty-inline loading-inline"><span className="spinner" />Carregando alertas…</div> : error && alerts.length === 0 ? null : alerts.length === 0 ? <div className="empty-state alerts-empty"><div className="empty-icon"><Check size={20} strokeWidth={2} aria-hidden="true" /></div><h2>{filter === 'open' ? 'Nenhum alerta em aberto' : 'Nenhum alerta resolvido'}</h2><p>{filter === 'open' ? 'Avalie os dados atuais para procurar medições atrasadas, captação pendente ou extrapolações diárias.' : 'Alertas resolvidos aparecerão aqui com seu histórico.'}</p></div> : <div className="alert-list">{alerts.map((alert) => <article className="alert-item" key={alert.id}><div className={`alert-severity ${alert.severity}`}><AlertSeverityIcon severity={alert.severity} /></div><div className="alert-content"><div className="alert-heading"><div><span className={`severity-label ${alert.severity}`}>{alert.severity === 'critical' ? 'Crítico' : alert.severity === 'warning' ? 'Atenção' : 'Informativo'}</span><h3>{alert.rule}</h3></div></div><p className="alert-origin">{alert.origin} · registrado {new Date(alert.occurred_at).toLocaleString('pt-BR')}</p><AlertDetails details={alert.details} />{alert.resolution_history?.length > 0 && <ol className="resolution-history" aria-label="Histórico do alerta">{alert.resolution_history.map((entry, index) => <li key={`${entry.at}-${index}`}><span>{entry.event === 'reopened' ? 'Reaberto' : entry.event === 'resolved_automatically' ? 'Resolvido automaticamente' : 'Marcado como resolvido'}</span><time dateTime={entry.at}>{new Date(entry.at).toLocaleString('pt-BR')}</time>{(entry.note || entry.reason) && <p>{entry.note || entry.reason}</p>}</li>)}</ol>}</div><div className="alert-actions"><span className={`status-tag ${alert.status === 'resolved' ? '' : 'warn'}`}>{alert.status === 'resolved' && <Check size={13} aria-hidden="true" />}{alert.status === 'resolved' ? 'Resolvido' : 'Em aberto'}</span>{alert.status === 'open' && <button className="small-button resolve-button" disabled={busy} onClick={() => resolve(alert.id)}>Marcar resolvido</button>}</div></article>)}</div>}
-    {!loading && !error && <div className="level-pagination"><span>Página {page + 1} · {alerts.length} alertas exibidos{alerts.length === 50 ? ' · pode haver mais' : ''}</span><div><button className="small-button" disabled={page === 0} onClick={() => setPage(page - 1)}>Anterior</button><button className="small-button" disabled={alerts.length < 50} onClick={() => setPage(page + 1)}>Próxima</button></div></div>}
-  </div>
-}
-
-function AlertDetails({ details = {} }) {
-  if (details.operating_date) return <p className="alert-detail">{details.operating_date}: {number(details.measured_volume_m3)} m³ medidos; {number(details.extrapolated_m3)} m³ extrapolados · {details.operating_days_used}/{details.operating_days_authorized} dias autorizados usados.</p>
-  if (details.last_observed_at) return <p className="alert-detail">{details.component_name}: última observação {new Date(details.last_observed_at).toLocaleString('pt-BR')} · limite {details.threshold_hours} h.</p>
-  if (details.reading_id) return <p className="alert-detail">{details.component_name}: {details.quality} · origem {details.source} · observado {new Date(details.observed_at).toLocaleString('pt-BR')}.</p>
-  if (details.threshold_hours) return <p className="alert-detail">{details.component_name}: sem leitura válida há {number(details.hours_without_valid_reading, 1)} h · limite {details.threshold_hours} h.</p>
-  return <p className="alert-detail">{details.message || details.component_name || 'Confira o registro relacionado.'}</p>
-}
-
-export { GrantTab, LevelTab, EnergyTab, AlertsTab }
+export { GrantTab, LevelTab, EnergyTab }
 export default App

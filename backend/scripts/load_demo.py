@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.core.config import get_settings  # noqa: E402,F401
 from app.db.session import SessionLocal  # noqa: E402
 from app.main import _cpf_fingerprint, _fernet, password_hash  # noqa: E402
-from app.models import Alert, EnergyTariff, Hydrometer, HydrometerReading, LevelReading, LevelStation, MonthlyDemand, Outorga, Property, Reservoir, User  # noqa: E402
+from app.models import EnergyTariff, Hydrometer, HydrometerReading, LevelReading, LevelStation, MonthlyDemand, Outorga, Property, Reservoir, User  # noqa: E402
 from app.services.demo_seed import DEMO_EMAIL, validate_demo_database  # noqa: E402
 
 DEMO_PASSWORD = "Triton-Demo-2026!"
@@ -25,8 +25,8 @@ def ensure_demo_database(db, settings):
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    if db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() != "0011_meter_coordinates":
-        raise SystemExit("Carga recusada: o banco de demonstra??o precisa estar na revis?o 0011.")
+    if db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() != "0012_drop_alerts":
+        raise SystemExit("Carga recusada: o banco de demonstração precisa estar na revisão 0012.")
 
 
 def main():
@@ -62,7 +62,6 @@ def main():
         db.add(owner)
         db.flush()
         db.add(EnergyTariff(property_id=prop.id, distributor="Fonte sintética de demonstração", tariff_class="Exemplo demonstrativo", modality="Cenário fictício", value_brl_kwh=Decimal("0.650000"), valid_from=date(this_year, 1, 1), source="simulada", source_reference="fixture://triton-demo", source_details={"synthetic": True, "not_for_billing": True}))
-        db.add(Alert(property_id=prop.id, fingerprint=f"demo:exemplo:{prop.id}", origin="demonstração", rule="Alerta de demonstração", details={"message": "Registro fictício para testar a visualização de alertas."}, occurred_at=now, severity="warning", status="open"))
         db.commit()
 
         if "--with-ufu" in sys.argv:

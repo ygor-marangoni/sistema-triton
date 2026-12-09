@@ -1,17 +1,16 @@
-import { Bell, Building2, FileText, Gauge, MapPin, MapPinOff, Waves } from 'lucide-react'
+import { Building2, FileText, Gauge, MapPin, MapPinOff, Waves } from 'lucide-react'
 import { propertyCoordinates } from '../map/mapUtils'
 
 const sourceLabel = (source) => ({ manual: 'manual', simulada: 'simulado', dispositivo: 'dispositivo', imagem_revisada: 'imagem revisada' })[source] || source || 'origem não informada'
 const formatDate = (value) => { const date = new Date(value); return Number.isFinite(date.getTime()) ? date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'Horário indisponível' }
 
-export default function WorkspaceSummary({ properties, selectedProperty, loading, error, dashboard, meters, outorgas, alerts, latestActivity, onNavigate }) {
+export default function WorkspaceSummary({ properties, selectedProperty, loading, error, dashboard, meters, outorgas, latestActivity, onNavigate }) {
   const ready = Boolean(selectedProperty && !loading && !error)
   const located = properties.filter((property) => propertyCoordinates(property)).length
   const metrics = [
     { label: 'Reservatórios', Icon: Waves, count: dashboard?.reservoirs?.length, target: 'Estação / nível' },
     { label: 'Hidrômetros', Icon: Gauge, count: meters?.length, target: 'Hidrômetros' },
     { label: 'Outorgas', Icon: FileText, count: outorgas?.length, target: 'Outorga' },
-    { label: 'Alertas abertos', Icon: Bell, count: alerts?.length, target: 'Alertas', limited: alerts?.length >= 50 },
   ]
   const status = !selectedProperty ? 'Selecione uma propriedade' : error ? 'Dados indisponíveis' : loading ? 'Carregando dados…' : 'Na propriedade selecionada'
   return <div className="workspace-stat-strip" aria-label="Resumo das propriedades e da operação">

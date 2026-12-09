@@ -279,7 +279,7 @@ def energy_estimate(hydrometers, readings, tariff: Decimal | None, period_start:
         total_kwh += kwh
         rows.append({"hydrometer_id": meter.id, "name": meter.name, "status": "estimativa; tempo inferido como volume ÷ vazão média", "hours": hrs, "volume_m3": volume, "kwh": kwh, "power_kw": power_kw, "reading_count": len(meter_readings)})
     complete_rows = bool(rows) and all(r["kwh"] is not None for r in rows)
-    return {"energy_kwh": total_kwh if complete_rows else None, "tariff_brl_kwh": tariff, "estimated_cost_brl": total_kwh * tariff if tariff is not None and complete_rows else None, "status": "estimativa" if tariff is not None and complete_rows else "dados insuficientes", "coverage": "incompleta; leituras existentes não comprovam todas as horas de operação", "premises": "Potência elétrica nominal × horas estimadas (volume ÷ vazão média). Sem rendimento ou fator de carga aplicados; informe apenas bombas elétricas de entrada e confira a cobertura do período.", "pumps": rows}
+    return {"energy_kwh": total_kwh if complete_rows else None, "tariff_brl_kwh": tariff, "estimated_cost_brl": total_kwh * tariff if tariff is not None and complete_rows else None, "status": "estimativa" if tariff is not None and complete_rows else "dados insuficientes", "coverage": "incompleta; leituras existentes não comprovam todas as horas de operação", "premises": "Potência elétrica nominal × horas estimadas (volume ÷ vazão média). Sem rendimento ou fator de carga aplicados; informe a potência das bombas elétricas monitoradas e confira a cobertura do período.", "pumps": rows}
 
 
 def water_balance(**data) -> dict:

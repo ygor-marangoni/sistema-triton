@@ -32,7 +32,7 @@ def client():
         engine = create_engine(postgres_test_url, pool_pre_ping=True)
         connection = engine.connect()
         revision = connection.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()
-        assert revision == "0011_meter_coordinates"
+        assert revision == "0012_drop_alerts"
         connection.commit()
         outer_transaction = connection.begin()
         test_session = sessionmaker(
@@ -579,7 +579,7 @@ def test_demo_loader_creates_usable_labeled_account_without_overwriting(client, 
         comparison = dashboard["monthly_comparisons"][0]
         assert comparison["coverage"] == "incompleto"
         assert comparison["measured_volume_m3"] is None
-        assert client.get(f"/alerts/{properties[0]['id']}").json()[0]["origin"] == "demonstração"
+        assert client.get(f"/alerts/{properties[0]['id']}").status_code == 404
         weather = client.get(f"/properties/{properties[0]['id']}/meteorology").json()
         assert weather["is_demo"] is True and weather["station"]["source"] == "simulada"
         assert len(weather["latest_observations"]) == 6
@@ -660,7 +660,7 @@ def test_totalizer_reset_and_duplicate_integrity(client):
     assert client.post(url, json={"raw_totalizer_m3": 99, "observed_at": "2026-02-28T12:00:00Z"}).status_code == 409
 
 
-def test_legacy_image_is_preserved_without_new_image_alerts(client):
+def test_legacy_image_is_preserved(client):
     assert client.post("/auth/login", json={"email": "a@example.com", "password": "Senha-Segura-123!"}).status_code == 200
     prop, station = create_test_station(client)
     db_gen = app.dependency_overrides[get_db]()
@@ -671,9 +671,6 @@ def test_legacy_image_is_preserved_without_new_image_alerts(client):
                               size_bytes=1, width_px=1, height_px=1, captured_at=datetime.now(timezone.utc),
                               status="inconclusive", method="fixture", analysis_details={})
     db.add(review); db.commit(); review_id = review.id; db_gen.close()
-    assert client.post(f"/alerts/{prop['id']}/evaluate").status_code == 200
-    alerts = client.get(f"/alerts/{prop['id']}").json()
-    assert not any(a["details"].get("review_id") == review_id for a in alerts)
     assert client.get(f"/level-image-reviews/{review_id}").status_code == 200
 
 
@@ -717,43 +714,54 @@ def test_meter_coordinates_are_paired_audited_and_isolated(client):
     assert client.patch(f"/hydrometers/{meter['id']}", json={"name": "Não autorizado", "latitude": 0, "longitude": 0}).status_code == 404
 
 
-def test_alerts_persist_reopen_and_remain_isolated_by_property(client):
+def test_alerts_and_manual_tariff_routes_are_removed_and_energy_sync_persists_flags_and_outlet_pumps(client, monkeypatch):
+    from app.scrappings.web_scrapping_tarifaCemig import CEMIG_TARIFFS_URL
     assert client.post("/auth/login", json={"email": "a@example.com", "password": "Senha-Segura-123!"}).status_code == 200
-    prop = client.post("/properties", json={"name": "Sítio de A", "cep": "38500-000", "city": "Monte Carmelo", "state": "MG"}).json()
-    reservoir_response = client.post(
-        f"/properties/{prop['id']}/reservoirs",
-        json={
-            "name": "Reservatório principal",
-            "base_width_m": 10,
-            "base_length_m": 12,
-            "top_width_m": 12,
-            "top_length_m": 14,
-            "height_m": 4,
-            "geometry_kml": "<kml><Document><Placemark><Polygon><outerBoundaryIs><LinearRing><coordinates>-46,-17 -45.9,-17 -45.9,-16.9 -46,-16.9 -46,-17</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>",
-        },
-    )
-    assert reservoir_response.status_code == 201
-    meter_response = client.post("/hydrometers", json={"reservoir_id": reservoir_response.json()["id"], "name": "Captação", "kind": "entrada"})
-    assert meter_response.status_code == 201
-
-    first = client.post(f"/alerts/{prop['id']}/evaluate").json()
-    assert first["created"] == 1
-    alert = client.get(f"/alerts/{prop['id']}").json()[0]
-    assert alert["rule"] == "Captação sem outorga associada"
-    alert_id = alert["id"]
-
-    resolved = client.post(f"/alerts/{alert_id}/resolve", json={"note": "Vínculo conferido pelo responsável."}).json()
-    assert resolved["status"] == "resolved"
-    assert resolved["resolution_history"][-1]["note"] == "Vínculo conferido pelo responsável."
-
-    reopened = client.post(f"/alerts/{prop['id']}/evaluate").json()
-    assert reopened["reopened"] == 1
-    assert client.get(f"/alerts/{prop['id']}", params={"status": "open"}).json()[0]["status"] == "open"
-
-    client.post("/auth/logout")
-    assert client.post("/auth/login", json={"email": "b@example.com", "password": "Senha-Segura-123!"}).status_code == 200
+    prop, station = create_test_station(client)
     assert client.get(f"/alerts/{prop['id']}").status_code == 404
-    assert client.post(f"/alerts/{alert_id}/resolve", json={}).status_code == 404
+    assert client.post(f"/alerts/{prop['id']}/evaluate").status_code == 404
+    assert client.get(f"/properties/{prop['id']}/alert-evaluations").status_code == 404
+    assert client.post("/energy/tariffs", json={"property_id": prop["id"]}).status_code in (404, 405)
+
+    inlet = client.post("/hydrometers", json={"reservoir_id": station["reservoir_id"], "name": "Entrada UFU", "kind": "entrada", "rated_power_cv": 50}).json()
+    outlet = client.post("/hydrometers", json={"reservoir_id": station["reservoir_id"], "name": "Saída UFU", "kind": "saída", "rated_power_cv": 50}).json()
+    for meter in (inlet, outlet):
+        res = client.post(f"/hydrometers/{meter['id']}/readings", json={
+            "interval_start_at": "2026-11-10T12:00:00Z",
+            "observed_at": "2026-11-10T14:00:00Z",
+            "volume_m3": 200,
+            "flow_m3_h": 100,
+            "source": "manual",
+        })
+        assert res.status_code == 201
+        review = client.post(f"/hydrometer-readings/{res.json()['id']}/review", json={"approved": True, "note": "Conferida"})
+        assert review.status_code == 200
+
+    records = [
+        {"source_row_id": 201 + i, "distributor": "CEMIG-D", "tariff_class": "B2 Rural (tarifa-base)",
+         "modality": f"Convencional - {label}", "value_brl_kwh": rate, "published_value": rate,
+         "valid_from": "2026-11-01", "valid_until": "2026-11-30", "source_reference": CEMIG_TARIFFS_URL,
+         "source_details": {"flag": label}, "unit_as_published": "R$/1000 KWh", "unit_conflict": True,
+         "import_allowed": True, "fetched_at": "2026-11-15T12:00:00+00:00", "price_scope": label}
+        for i, (label, rate) in enumerate([
+            ("Bandeira verde", "0.903290"), ("Bandeira amarela", "0.922140"),
+            ("Bandeira vermelha 1", "0.947920"), ("Bandeira vermelha 2", "0.982060"),
+        ])
+    ]
+    monkeypatch.setattr(main_module, "scrape_cemig_b2_rural_tariffs", lambda: {
+        "source": "CEMIG", "source_reference": CEMIG_TARIFFS_URL, "fetched_at": "2026-11-15T12:00:00+00:00", "records": records,
+    })
+    synced = client.post(f"/energy/tariffs/aneel/cemig/sync/{prop['id']}")
+    assert synced.status_code == 200 and len(synced.json()["tariffs"]) == 4
+    synced_again = client.post(f"/energy/tariffs/aneel/cemig/sync/{prop['id']}")
+    assert synced_again.status_code == 200 and len(client.get(f"/energy/tariffs/{prop['id']}").json()) == 4
+
+    estimate = client.get(f"/energy/estimate/{prop['id']}", params={"start": "2026-11-01", "end": "2026-11-30"}).json()
+    assert len(estimate["pumps"]) == 2
+    assert {p["name"] for p in estimate["pumps"]} == {"Entrada UFU", "Saída UFU"}
+    assert Decimal(str(estimate["energy_kwh"])) > Decimal("140")
+    assert set(estimate["flag_costs"].keys()) == {"verde", "amarela", "vermelha_1", "vermelha_2"}
+    assert all(Decimal(str(v["cost_brl"])) > 0 for v in estimate["flag_costs"].values())
 
 
 def test_monthly_demand_correction_keeps_previous_and_corrected_values(client):
@@ -847,17 +855,8 @@ def test_inmet_sync_is_idempotent_and_weather_isolated_by_property(client, monke
     assert failed.json()["status"] == "failed"
     assert len(retained["recent_observations"]) == 1
     assert retained["last_collection"]["status"] == "failed"
-    assert client.post(f"/alerts/{prop['id']}/evaluate").status_code == 200
-    assert client.post(f"/alerts/{prop['id']}/evaluate").status_code == 200
-    alerts = client.get(f"/alerts/{prop['id']}").json()
-    failures = [item for item in alerts if item["rule"] == "Falha na coleta"]
-    assert len(failures) == 1 and failures[0]["status"] == "open"
-    evaluations = client.get(f"/properties/{prop['id']}/alert-evaluations").json()
-    assert len(evaluations) == 2 and evaluations[0]["evidence"]["latest_collection"]["status"] == "failed"
     monkeypatch.setattr(main_module, "InmetAdapter", FixtureAdapter)
     assert client.post(f"/properties/{prop['id']}/meteorology/sync", json={"year": 2025}).json()["status"] == "success"
-    client.post(f"/alerts/{prop['id']}/evaluate")
-    assert next(item for item in client.get(f"/alerts/{prop['id']}").json() if item["id"] == failures[0]["id"])["status"] == "resolved"
 
     client.post("/auth/logout")
     assert client.post("/auth/login", json={"email": "b@example.com", "password": "Senha-Segura-123!"}).status_code == 200
@@ -922,7 +921,7 @@ def test_create_outorga_links_uploaded_permit_document(client, monkeypatch, tmp_
 
 
 def test_cemig_catalog_with_unit_conflict_cannot_be_imported(client, monkeypatch):
-    from app.integrations.aneel_tariffs import CEMIG_TARIFFS_URL
+    from app.scrappings.web_scrapping_tarifaCemig import CEMIG_TARIFFS_URL
     client.post("/auth/login", json={"email": "a@example.com", "password": "Senha-Segura-123!"})
     prop = client.post("/properties", json={"name": "Fazenda fonte sint?tica", "cep": "38500-000", "city": "Monte Carmelo", "state": "MG"}).json()
     catalog = {"source": "fixture sint?tica", "source_reference": CEMIG_TARIFFS_URL,

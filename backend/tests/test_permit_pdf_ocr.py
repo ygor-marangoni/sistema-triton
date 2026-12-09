@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
-from app.services.permit_pdf import inspect_pdf, parse_portuguese_date, parse_validity_years, scrape_outorga_pdf
+from app.scrappings.pdf_scrapping_outorga import parse_portuguese_date, parse_validity_years, scrape_outorga_pdf
+from app.services.permit_pdf import inspect_pdf
 
 
 def synthetic_scan_pdf():

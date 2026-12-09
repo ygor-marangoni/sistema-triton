@@ -11,7 +11,7 @@ from sqlalchemy.engine import make_url
 
 
 DATABASE_NAME = "triton_integration_test"
-EXPECTED_HEAD = "0011_meter_coordinates"
+EXPECTED_HEAD = "0012_drop_alerts"
 ALLOWED_REVISIONS = {
     None,
     "0006_nullable_interval_volume",
@@ -19,6 +19,7 @@ ALLOWED_REVISIONS = {
     "0008_proven_intervals",
     "0009_property_archive_tariff_source",
     "0010_period_constraints",
+    "0011_meter_coordinates",
     EXPECTED_HEAD,
 }
 MARKER_EMAIL = "synthetic-legacy-20261125@example.invalid"
@@ -194,11 +195,14 @@ def _verify(connection):
         if not columns.issubset(actual):
             issues.append(f"Colunas esperadas ausentes em {table}: {sorted(columns - actual)}.")
     required_tables = {
-        "record_revisions", "stage_volume_curves", "alert_evaluations", "normalized_telemetry",
+        "record_revisions", "stage_volume_curves", "normalized_telemetry",
         "monthly_balances", "totalizer_events", "hydrometer_outorga_links", "balance_flow_evidence",
     }
     if not required_tables.issubset(tables):
         issues.append(f"Tabelas de integração ausentes: {sorted(required_tables - tables)}.")
+    removed_tables = {"alerts", "alert_evaluations"} & tables
+    if removed_tables:
+        issues.append(f"Tabelas removidas ainda presentes: {sorted(removed_tables)}.")
     required_indexes = {
         "record_revisions": {"ix_record_revisions_property_id"},
         "stage_volume_curves": {"ix_stage_volume_curves_reservoir_id"},
@@ -275,7 +279,7 @@ def main():
             elif action == "seed":
                 revision = _state(connection)
                 if revision not in ALLOWED_REVISIONS - {None}:
-                    raise RuntimeError("Banco precisa estar numa revisão conhecida entre 0006 e 0011.")
+                    raise RuntimeError("Banco precisa estar numa revisão conhecida entre 0006 e 0012.")
                 result = _seed_legacy(connection)
                 print(f"Seed sintético {'criado' if result.get('created') else 'já presente'}; banco={database}; role={user}.")
             elif action == "verify":

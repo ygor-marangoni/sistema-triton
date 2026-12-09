@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 import { createPropertyRequestGuard } from './services/propertyRequestGuard.js'
 
 // Fixtures sintéticas: não usam a API nem gravam no banco da aplicação.
-let server, GrantTab, GrantDashboard, LevelTab, EnergyTab, HydrometerTab, WorkspaceSummary, ReservoirBanner, PropertyEditor, ResidualHistoryChart, validMonthlyResiduals, BalanceEntry, MonthlyCoverage, StageCurves, PermitDocuments, RecordManagement, EvaporationTab, WaterUseOverview, documentErrorMessage
+let server, GrantTab, GrantDashboard, LevelTab, EnergyTab, HydrometerTab, WorkspaceSummary, ReservoirBanner, PropertyEditor, ResidualHistoryChart, validMonthlyResiduals, BalanceEntry, MonthlyCoverage, PermitDocuments, RecordManagement, EvaporationTab, WaterUseOverview, documentErrorMessage
 before(async () => {
   server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' })
   ;({ GrantTab, LevelTab, EnergyTab } = await server.ssrLoadModule('/src/App.jsx'))
@@ -18,7 +18,6 @@ before(async () => {
   ;({ default: ResidualHistoryChart, validMonthlyResiduals } = await server.ssrLoadModule('/src/components/ResidualHistoryChart.jsx'))
   ;({ default: BalanceEntry } = await server.ssrLoadModule('/src/components/BalanceEntry.jsx'))
   ;({ default: MonthlyCoverage } = await server.ssrLoadModule('/src/components/MonthlyCoverage.jsx'))
-  ;({ default: StageCurves } = await server.ssrLoadModule('/src/components/StageCurves.jsx'))
   ;({ default: PermitDocuments, documentErrorMessage } = await server.ssrLoadModule('/src/components/PermitDocuments.jsx'))
   ;({ default: RecordManagement } = await server.ssrLoadModule('/src/components/RecordManagement.jsx'))
   ;({ default: EvaporationTab } = await server.ssrLoadModule('/src/components/EvaporationTab.jsx'))
@@ -49,6 +48,7 @@ test('medições simuladas e manuais conservam origem e ausência de volume', ()
   assert.match(meters, /12 m³ · simulada/)
   assert.doesNotMatch(meters, /12 m³ · simulada · Pendente/)
   const levels = render(LevelTab, { propertyId: 1, reservoirs: [reservoir], stations: [station], dashboard })
+  assert.doesNotMatch(levels, /Curvas cota/)
   assert.match(levels, /2 m · manual/)
   assert.match(levels, /Indisponível/)
 })
@@ -90,17 +90,43 @@ test('fluxos normais não oferecem anexo ou lançamento manual de medições ope
   const meters = render(HydrometerTab, { meters: [meter], outorgas: [], dashboard })
   const levels = render(LevelTab, { propertyId: 1, reservoirs: [reservoir], stations: [station], dashboard })
   const energy = render(EnergyTab, {
-    tariffs: [], energy: { energy_kwh: null, pumps: [] }, selected: { id: 1, name: 'Fazenda de teste' }, onCreate: noop,
+    tariffs: [], energy: { energy_kwh: null, pumps: [] }, selected: { id: 1, name: 'Fazenda de teste' },
   })
   for (const html of [meters, levels, energy]) {
     assert.doesNotMatch(html, /type="file"|Anexar leitura|Importar leitura manual|Registrar leitura manual/i)
   }
   assert.doesNotMatch(meters, /name="(?:volume_m3|interval_start_at|observed_at)"/)
   assert.doesNotMatch(levels, /name="(?:level_m|observed_at)"/)
-  assert.doesNotMatch(energy, /name="(?:consumption_kwh|energy_kwh|volume_m3|observed_at)"/)
-  assert.match(energy, /Informar tarifa da conta/)
-  assert.match(energy, /O consumo vem das leituras recebidas dos equipamentos/)
-  assert.match(energy, /name="value_brl_kwh"/)
+  assert.doesNotMatch(energy, /name="(?:consumption_kwh|energy_kwh|volume_m3|observed_at|value_brl_kwh)"/)
+  assert.doesNotMatch(energy, /Informar tarifa da conta|Salvar tarifa/)
+})
+
+test('tarifas vigentes da CEMIG salvas calculam os custos das bandeiras ao abrir a página', () => {
+  const html = render(EnergyTab, {
+    selected: { id: 2, name: 'Propriedade UFU-MC' },
+    tariffs: [
+      { id: 16, source: 'aneel_cemig', source_reference: 'https://www.cemig.com.br/valores-e-tarifas/tarifas-vigentes/', distributor: 'CEMIG-D', tariff_class: 'B2 Rural', modality: 'Convencional · Bandeira verde', value_brl_kwh: '0.903290', valid_from: '2026-12-01', valid_until: '2026-12-31' },
+      { id: 19, source: 'aneel_cemig', source_reference: 'https://www.cemig.com.br/valores-e-tarifas/tarifas-vigentes/', distributor: 'CEMIG-D', tariff_class: 'B2 Rural', modality: 'Convencional · Bandeira vermelha 2', value_brl_kwh: '0.982060', valid_from: '2026-12-01', valid_until: '2026-12-31' },
+    ],
+    energy: {
+      is_demo: false,
+      period: { start: '2026-12-01', end: '2026-12-09' },
+      energy_kwh: 100,
+      flag_costs: {
+        verde: { rate_brl_kwh: '0.903290', cost_brl: '90.329' },
+        vermelha_2: { rate_brl_kwh: '0.982060', cost_brl: '98.206' },
+      },
+      pumps: [
+        { hydrometer_id: 2, name: 'Hidrometro de entrada da fazenda UFU', kwh: 50, status: 'estimativa' },
+        { hydrometer_id: 3, name: 'Hidrometro de saída da fazenda UFU', kwh: 50, status: 'estimativa' },
+      ],
+    },
+  })
+  assert.match(html, /R\$\s*90,33/)
+  assert.match(html, /R\$\s*98,21/)
+  assert.match(html, /0,90329/)
+  assert.match(html, /Hidrometro de entrada da fazenda UFU/)
+  assert.match(html, /Hidrometro de saída da fazenda UFU/)
 })
 
 test('tarifa manual legada de uma propriedade demo nao vira custo ou tarifa real', () => {
@@ -199,25 +225,24 @@ test('respostas antigas ou de outra propriedade são descartadas', () => {
 })
 
 test('resumo mostra os dados da propriedade e preserva a origem da leitura', () => {
-  const html = render(WorkspaceSummary, { properties: [{ id: 1, latitude: -18, longitude: -47 }], selectedProperty: { id: 1 }, dashboard, meters: [meter], outorgas: [], alerts: [], latestActivity: { label: 'Nível do reservatório', value: '2 m', observedAt: '2026-11-24T12:00:00Z', source: 'simulada' }, onNavigate: noop })
+  const html = render(WorkspaceSummary, { properties: [{ id: 1, latitude: -18, longitude: -47 }], selectedProperty: { id: 1 }, dashboard, meters: [meter], outorgas: [], latestActivity: { label: 'Nível do reservatório', value: '2 m', observedAt: '2026-11-24T12:00:00Z', source: 'simulada' }, onNavigate: noop })
   assert.match(html, /Reservatórios/)
   assert.match(html, /2 m/)
   assert.match(html, /simulado/)
-  assert.match(html, /Alertas abertos/)
+  assert.doesNotMatch(html, /Alertas/)
   assert.doesNotMatch(html, /Ainda não há medições/)
 })
 
 test('resumo sem propriedade ou com falha não exibe dados antigos', () => {
-  const props = { properties: [], selectedProperty: null, dashboard, meters: [meter], outorgas: [], alerts: [], latestActivity: { label: 'Leitura antiga', value: '2 m' }, onNavigate: noop }
+  const props = { properties: [], selectedProperty: null, dashboard, meters: [meter], outorgas: [], latestActivity: { label: 'Leitura antiga', value: '2 m' }, onNavigate: noop }
   assert.match(render(WorkspaceSummary, props), /Selecione uma propriedade/)
   assert.doesNotMatch(render(WorkspaceSummary, props), /Leitura antiga/)
   assert.match(render(WorkspaceSummary, { ...props, selectedProperty: { id: 1 }, error: 'Erro' }), /Dados indisponíveis/)
 })
 
-test('resumo mantém contagens disponíveis e indica falha e limite de página', () => {
-  const html = render(WorkspaceSummary, { properties: [], selectedProperty: { id: 1 }, dashboard, meters: null, outorgas: [], alerts: Array(50).fill({}), onNavigate: noop })
+test('resumo mantém contagens disponíveis e indica falha', () => {
+  const html = render(WorkspaceSummary, { properties: [], selectedProperty: { id: 1 }, dashboard, meters: null, outorgas: [], onNavigate: noop })
   assert.match(html, /Falha ao carregar/)
-  assert.match(html, /Primeira página; pode haver mais/)
   assert.match(html, /Reservatórios/)
 })
 
@@ -228,7 +253,6 @@ test('novos fluxos mostram estados e preservam o significado da cobertura sinté
   const coverage = render(MonthlyCoverage, { history: [period] })
   assert.match(coverage, /Dados insuficientes/)
   assert.match(coverage, /Precipitação/)
-  assert.match(render(StageCurves, { reservoirs: [reservoir] }), /KML não substitui essa curva/)
   assert.match(render(PermitDocuments, { propertyId: 1 }), /Documentos de outorga/)
   assert.match(render(RecordManagement, { kind: 'outorga', records: [] }), /Gerenciar outorgas/)
   assert.match(documentErrorMessage({ response: { status: 404, data: { detail: 'Not Found' } } }), /Reinicie a API/)

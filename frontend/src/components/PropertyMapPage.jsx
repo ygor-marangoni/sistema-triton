@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { ArrowUpRight, ChevronDown, ChevronUp, Crosshair, MapPin, Pencil, Search, TriangleAlert } from 'lucide-react'
-import { alertService, propertyService } from '../services/triton'
+import { propertyService } from '../services/triton'
 import { errorMessage } from '../api/client'
 import { filterMapProperties, findMapProperty, parseReservoirKml, propertyCoordinates } from '../map/mapUtils'
 import WorkspaceSummary from './WorkspaceSummary'
@@ -80,7 +80,7 @@ function sourceLabel(source) {
   return ({ manual: 'informado manualmente', simulada: 'simulado', dispositivo: 'dispositivo', imagem_revisada: 'imagem revisada' })[source] || source
 }
 
-export default function PropertyMapPage({ properties, selectedProperty, onOpenProperty, onAddProperty, onPropertyUpdated, onEditProperty, dashboard, meters, outorgas, alerts, latestActivity, propertyDataPending, propertyLoadError, onNavigate, isDemo }) {
+export default function PropertyMapPage({ properties, selectedProperty, onOpenProperty, onAddProperty, onPropertyUpdated, onEditProperty, dashboard, meters, outorgas, latestActivity, propertyDataPending, propertyLoadError, onNavigate, isDemo }) {
   const [query, setQuery] = useState('')
   const [city, setCity] = useState('')
   const [locationFilter, setLocationFilter] = useState('all')
@@ -144,9 +144,9 @@ export default function PropertyMapPage({ properties, selectedProperty, onOpenPr
     setSummary(null)
     setSummaryError('')
     setSummaryLoading(true)
-    Promise.all([propertyService.dashboard(activeProperty.id), alertService.list(activeProperty.id, 'open')])
-      .then(([dashboardResponse, alertResponse]) => {
-        if (current) setSummary({ dashboard: dashboardResponse.data, alerts: alertResponse.data })
+    propertyService.dashboard(activeProperty.id)
+      .then((dashboardResponse) => {
+        if (current) setSummary({ dashboard: dashboardResponse.data })
       })
       .catch((error) => { if (current) setSummaryError(errorMessage(error)) })
       .finally(() => { if (current) setSummaryLoading(false) })
@@ -257,7 +257,7 @@ export default function PropertyMapPage({ properties, selectedProperty, onOpenPr
   return <section className="property-map-page">
     <div className="map-page-heading"><div><p className="eyebrow">SEU ESPAÇO DE MONITORAMENTO</p><h1>Visão da operação</h1><p>Escolha uma propriedade e acompanhe seus dados em um só lugar.</p></div><div className="map-heading-actions"><span className="map-total">{properties.length} {properties.length === 1 ? 'propriedade' : 'propriedades'}</span>{properties.length > 0 && <button className="button secondary" type="button" onClick={onAddProperty}><MapPin size={15} aria-hidden="true" />Cadastrar propriedade</button>}</div></div>
     {isDemo && <div className="demo-map-note">Demonstração: as posições e os perímetros exibidos nesta conta são fictícios.</div>}
-    <WorkspaceSummary properties={properties} selectedProperty={selectedProperty} loading={propertyDataPending} error={propertyLoadError} dashboard={dashboard} meters={meters} outorgas={outorgas} alerts={alerts} latestActivity={latestActivity} onNavigate={onNavigate} />
+    <WorkspaceSummary properties={properties} selectedProperty={selectedProperty} loading={propertyDataPending} error={propertyLoadError} dashboard={dashboard} meters={meters} outorgas={outorgas} latestActivity={latestActivity} onNavigate={onNavigate} />
     <div className="map-filters">
       <label className="map-search-field"><span>Busca</span><span className="map-search"><Search size={17} aria-hidden="true" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar propriedade ou município" /></span></label>
       <label className="field"><span>Município</span><select value={city} onChange={(event) => setCity(event.target.value)}><option value="">Todos</option>{cities.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
@@ -280,7 +280,7 @@ export default function PropertyMapPage({ properties, selectedProperty, onOpenPr
             eventHandlers={{ click: () => selectMapProperty(property.id) }}
             bubblingMouseEvents={false}
           >
-            <Popup><div className="map-popup"><b>{property.name}</b><span>{property.city}/{property.state}</span>{activeProperty?.id === property.id && recentReadings[0] && <small>{recentReadings[0].label}: {recentReadings[0].value}</small>}{activeProperty?.id === property.id && summary && <small>{summary.alerts.length ? `${summary.alerts.length} alerta(s) aberto(s)` : 'Nenhum alerta aberto'}</small>}<button type="button" onClick={() => onOpenProperty(property)}>Selecionar propriedade <ArrowUpRight size={14} aria-hidden="true" /></button></div></Popup>
+            <Popup><div className="map-popup"><b>{property.name}</b><span>{property.city}/{property.state}</span>{activeProperty?.id === property.id && recentReadings[0] && <small>{recentReadings[0].label}: {recentReadings[0].value}</small>}<button type="button" onClick={() => onOpenProperty(property)}>Selecionar propriedade <ArrowUpRight size={14} aria-hidden="true" /></button></div></Popup>
           </CircleMarker>)}
           {reservoirLayers.flatMap((layer) => layer.rings.map((ring, index) => <Polygon key={`${layer.id}-${index}`} positions={ring} pathOptions={{ color: '#548c96', weight: 2, fillColor: '#7eb3bb', fillOpacity: 0.18 }} />))}
           {editingId != null && draft.latitude && draft.longitude && propertyCoordinates(draft) && <CircleMarker center={propertyCoordinates(draft)} radius={9} pathOptions={{ color: '#ffffff', weight: 2, fillColor: '#d89a34', fillOpacity: 1 }} />}
@@ -301,8 +301,7 @@ export default function PropertyMapPage({ properties, selectedProperty, onOpenPr
         {activeProperty && <section className="map-selected-property">
           <div className="map-selected-heading"><div><small>PROPRIEDADE</small><h2>{activeProperty.name}</h2><p>{activeProperty.city}/{activeProperty.state}</p></div></div>
           {!activeCoordinates && <p className="map-pending-note">Localização pendente. Você pode abrir o painel agora e cadastrar a posição quando tiver as coordenadas conferidas.</p>}
-          {summaryLoading ? <p className="map-muted">Carregando leituras e alertas…</p> : summaryError ? <p className="map-inline-error">{summaryError}</p> : <>
-            <div className="map-summary-state"><span>Alertas abertos</span><b>{summary ? summary.alerts.length : '—'}</b></div>
+          {summaryLoading ? <p className="map-muted">Carregando leituras…</p> : summaryError ? <p className="map-inline-error">{summaryError}</p> : <>
             {recentReadings.length ? <div className="map-recent-list">{recentReadings.map((reading) => <div key={reading.key}><span>{reading.label}</span><b>{reading.value}</b><small>{sourceLabel(reading.source)} · {formatObservedAt(reading.observedAt)}</small></div>)}</div> : <p className="map-muted">Ainda não há leituras registradas para esta propriedade.</p>}
           </>}
           <button type="button" className="button primary map-open-dashboard" onClick={() => onOpenProperty(activeProperty)}>Selecionar propriedade <ArrowUpRight size={16} aria-hidden="true" /></button>

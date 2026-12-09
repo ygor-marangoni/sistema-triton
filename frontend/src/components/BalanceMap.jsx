@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CircleMarker, MapContainer, Polygon, Popup, TileLayer, useMap } from 'react-leaflet'
 import { MapPin, Waves } from 'lucide-react'
-import { meteorologyService, propertyService } from '../services/triton'
+import { propertyService } from '../services/triton'
 import { parseReservoirKml, propertyCoordinates } from '../map/mapUtils'
 import 'leaflet/dist/leaflet.css'
 
@@ -18,21 +18,20 @@ function FitMap({ points }) {
   return null
 }
 
-export default function BalanceMap({ property, meters, reservoirs, metersError = false, reservoirsError = false }) {
+export default function BalanceMap({ property, meters = [], reservoirs = [], scrapedStation = null, metersError = false, reservoirsError = false }) {
   const [layers, setLayers] = useState([])
-  const [station, setStation] = useState(null)
   const [loading, setLoading] = useState(true)
   const [errors, setErrors] = useState([])
   useEffect(() => {
+    if (!property?.id) { setLoading(false); return undefined }
     let active = true
-    setLoading(true); setLayers([]); setStation(null); setErrors([])
-    const requests = [propertyService.geometry(property.id), meteorologyService.get(property.id), ...reservoirs.map((item) => propertyService.reservoirGeometry(item.id))]
+    setLoading(true); setLayers([]); setErrors([])
+    const requests = [propertyService.geometry(property.id), ...reservoirs.map((item) => propertyService.reservoirGeometry(item.id))]
     Promise.allSettled(requests).then((results) => {
       if (!active) return
       const next = []
       if (results[0].status === 'fulfilled') next.push({ name: 'Propriedade', rings: parseReservoirKml(results[0].value.data.boundary_kml), type: 'property' })
-      if (results[1].status === 'fulfilled') setStation(results[1].value.data.station)
-      results.slice(2).forEach((result) => {
+      results.slice(1).forEach((result) => {
         if (result.status === 'fulfilled') next.push({ name: result.value.data.name, rings: parseReservoirKml(result.value.data.geometry_kml), type: 'reservoir' })
       })
       setLayers(next)
@@ -40,11 +39,11 @@ export default function BalanceMap({ property, meters, reservoirs, metersError =
       setLoading(false)
     })
     return () => { active = false }
-  }, [property.id, reservoirs])
+  }, [property?.id, reservoirs])
   const markers = useMemo(() => [
     ...meters.map((meter) => ({ id: `meter-${meter.id}`, name: meter.name, type: meter.kind === 'entrada' ? 'Entrada' : 'Saída', position: propertyCoordinates(meter), color: meter.kind === 'entrada' ? '#08786e' : '#cc7c3d' })),
-    ...(station ? [{ id: 'station', name: station.name, type: 'Estação meteorológica', position: propertyCoordinates(station), color: '#527ec3' }] : []),
-  ].filter((marker) => marker.position), [meters, station])
+    ...(scrapedStation ? [{ id: 'station', name: scrapedStation.name || 'Estação meteorológica', type: 'Estação meteorológica (scraping)', position: propertyCoordinates(scrapedStation), color: '#527ec3' }] : []),
+  ].filter((marker) => marker.position), [meters, scrapedStation])
   const points = useMemo(() => [...markers.map((marker) => marker.position), ...layers.flatMap((layer) => layer.rings.flat()), ...(propertyCoordinates(property) ? [propertyCoordinates(property)] : [])], [markers, layers, property])
   const missingMeters = meters.filter((meter) => !propertyCoordinates(meter)).length
   return <section className="balance-map-card" aria-labelledby="balance-map-title">

@@ -10,7 +10,6 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     app_env: str = "development"
     cookie_name: str = "triton_session"
-    alert_stale_after_hours: int = Field(default=48, ge=1, le=8760)
     inmet_csv_schema_json: str = ""
     inmet_timeout_seconds: float = Field(default=20, gt=0, le=120)
     inmet_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)

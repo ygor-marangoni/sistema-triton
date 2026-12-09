@@ -24,18 +24,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models import Alert, AlertEvaluation, CollectionRun, DemandRevision, EnergyTariff, Hydrometer, HydrometerOutorgaLink, HydrometerReading, LevelImageReview, LevelImageReviewRevision, LevelReading, LevelStation, ManagedDocument, MeteorologicalObservation, MeteorologicalStation, MonthlyDemand, NormalizedTelemetry, Outorga, Property, RecordRevision, Reservoir, StageVolumeCurve, User
+from app.models import CollectionRun, DemandRevision, EnergyTariff, Hydrometer, HydrometerOutorgaLink, HydrometerReading, LevelImageReview, LevelImageReviewRevision, LevelReading, LevelStation, ManagedDocument, MeteorologicalObservation, MeteorologicalStation, MonthlyDemand, NormalizedTelemetry, Outorga, Property, RecordRevision, Reservoir, StageVolumeCurve, User
 from app.schemas import CurveIn, DocumentReviewIn, MeterEdit, PermitEdit, RecordStateIn
 from app.services.stage_volume import interpolate_volume
 from app.services.permit_pdf import MAX_PDF_BYTES, inspect_pdf
-from app.schemas import AdminPropertyIn, AdminUserIn, AdminUserPatch, AlertEvaluationOut, AlertOut, AlertResolveIn, AneelTariffImportIn, CollectionRunOut, DemandOut, DemandPatch, HydrometerIn, HydrometerOut, HydrometerReadingIn, HydrometerReadingOut, LevelImageConfirmationOut, LevelImageReviewOut, LevelImageReviewRevisionOut, LevelImageSuggestionIn, LevelReadingIn, LevelReadingOut, LevelStationIn, LevelStationOut, LevelStationUpdate, LoginIn, MeteorologicalObservationOut, MeteorologicalStationIn, MeteorologicalStationOut, MeteorologyOut, MeteorologySyncIn, MeteorologySyncOut, OutorgaIn, OutorgaOut, PropertyIn, PropertyOut, PropertyPatch, RegisterIn, ReservoirIn, ReservoirMapOut, ReservoirOut, RulerCalibrationIn, TariffIn, TariffOut, UserOut
+from app.schemas import AdminPropertyIn, AdminUserIn, AdminUserPatch, AneelTariffImportIn, CollectionRunOut, DemandOut, DemandPatch, HydrometerIn, HydrometerOut, HydrometerReadingIn, HydrometerReadingOut, LevelImageConfirmationOut, LevelImageReviewOut, LevelImageReviewRevisionOut, LevelImageSuggestionIn, LevelReadingIn, LevelReadingOut, LevelStationIn, LevelStationOut, LevelStationUpdate, LoginIn, MeteorologicalObservationOut, MeteorologicalStationIn, MeteorologicalStationOut, MeteorologyOut, MeteorologySyncIn, MeteorologySyncOut, OutorgaIn, OutorgaOut, PropertyIn, PropertyOut, PropertyPatch, RegisterIn, ReservoirIn, ReservoirMapOut, ReservoirOut, RulerCalibrationIn, TariffOut, UserOut
 from app.services.domain import compare_month, energy_estimate, reservoir_volume, water_balance
 from app.services.permit_links import resolve_link
 from app.services.demo import demo_balance, demo_weather, is_demo_property
-from app.services.alerts import daily_extrapolation_candidates, expired_outorga_candidate, level_quality_review_candidate, missing_outorga_candidate, quality_review_candidate, stale_measurement_candidate
+from app.services.evaporation import build_evaporation_dashboard, live_meteorology_jobs
 from app.services.geometry import validate_polygon_kml as validate_kml_polygon
 from app.integrations.inmet import InmetAdapter, InmetError, load_csv_schema
-from app.integrations.aneel_tariffs import AneelTariffError, CEMIG_TARIFFS_URL, SOURCE_URL as ANEEL_TARIFF_SOURCE_URL, fetch_cemig_application_rows, scrape_cemig_b2_rural_tariffs
+from app.scrappings.web_scrapping_tarifaCemig import AneelTariffError, CEMIG_TARIFFS_URL, SOURCE_URL as ANEEL_TARIFF_SOURCE_URL, fetch_cemig_application_rows, scrape_cemig_b2_rural_tariffs, tariff_flag_key
 _default_fetch_cemig_application_rows = fetch_cemig_application_rows
 from app.services.ruler_images import RulerImageError, calibrated_level, persist_original, resolve_private_image, sanitize_original_filename, validate_and_analyze_image
 
@@ -1086,15 +1086,7 @@ def level_image_review_history(review_id: int, db: Db, user: CurrentUser):
     return db.scalars(select(LevelImageReviewRevision).where(LevelImageReviewRevision.review_id == review.id).order_by(LevelImageReviewRevision.created_at, LevelImageReviewRevision.id)).all()
 
 
-@app.post("/energy/tariffs", status_code=201, response_model=TariffOut)
-def create_tariff(data: TariffIn, db: Db, user: CurrentUser):
-    ensure_property(db, data.property_id, user)
-    tariff = EnergyTariff(**data.model_dump(), created_by_id=user.id); db.add(tariff); db.commit(); db.refresh(tariff); return tariff
-
-
-@app.get("/energy/tariffs/aneel/cemig/catalog/{property_id}")
-def list_aneel_cemig_tariff_catalog(property_id: int, db: Db, user: CurrentUser):
-    ensure_property(db, property_id, user)
+def _load_cemig_catalog():
     try:
         if fetch_cemig_application_rows is not _default_fetch_cemig_application_rows:
             return fetch_cemig_application_rows()
@@ -1104,50 +1096,55 @@ def list_aneel_cemig_tariff_catalog(property_id: int, db: Db, user: CurrentUser)
         raise HTTPException(status_code=503, detail=detail) from exc
 
 
-@app.post("/energy/tariffs/aneel/cemig/import", status_code=201, response_model=TariffOut)
-def import_aneel_cemig_tariff(data: AneelTariffImportIn, db: Db, user: CurrentUser):
-    ensure_property(db, data.property_id, user)
+def _load_cemig_catalog_safe() -> tuple[dict | None, str | None]:
     try:
         if fetch_cemig_application_rows is not _default_fetch_cemig_application_rows:
-            catalog = fetch_cemig_application_rows()
-        else:
-            catalog = scrape_cemig_b2_rural_tariffs()
+            return fetch_cemig_application_rows(), None
+        return scrape_cemig_b2_rural_tariffs(), None
     except (AneelTariffError, httpx.HTTPError) as exc:
-        detail = str(exc) if isinstance(exc, AneelTariffError) else "Fonte oficial de tarifas da CEMIG indisponível no momento. Tente novamente mais tarde."
-        raise HTTPException(status_code=503, detail=detail) from exc
-    source_row = next((row for row in catalog["records"] if row["source_row_id"] == data.source_row_id), None)
-    if source_row is None:
-        raise HTTPException(status_code=409, detail="A tarifa não está mais no catálogo atual. Consulte a fonte novamente.")
-    source_details = {**source_row["source_details"], "source_row_id": data.source_row_id, "price_scope": source_row["price_scope"]}
-    if source_row.get("import_allowed") is False or not source_row.get("valid_from"):
-        raise HTTPException(status_code=409, detail="Fonte sem unidade ou vigencia confirmada; tarifa nao cadastrada.")
-    existing = db.scalars(select(EnergyTariff).where(EnergyTariff.property_id == data.property_id, EnergyTariff.source_reference.in_([ANEEL_TARIFF_SOURCE_URL, CEMIG_TARIFFS_URL, source_row["source_reference"]]))).all()
-    for tariff in existing:
-        if (tariff.source_details or {}).get("source_row_id") == data.source_row_id and str(tariff.valid_from) == str(source_row["valid_from"]):
-            return tariff
-    tariff = EnergyTariff(
-        property_id=data.property_id,
-        distributor=source_row["distributor"][:100],
-        tariff_class=source_row["tariff_class"][:80],
-        modality=source_row["modality"][:80],
-        locality=None,
-        value_brl_kwh=Decimal(source_row["value_brl_kwh"]),
-        valid_from=date.fromisoformat(source_row["valid_from"]),
-        valid_until=date.fromisoformat(source_row["valid_until"]) if source_row["valid_until"] else None,
-        source="aneel_cemig",
-        collected_at=datetime.fromisoformat(source_row["fetched_at"]),
-        source_reference=source_row["source_reference"],
-        source_details=source_details,
-        created_by_id=user.id,
-    )
-    db.add(tariff); db.commit(); db.refresh(tariff)
-    return tariff
+        detail = str(exc) if isinstance(exc, AneelTariffError) else "Fonte oficial de tarifas da CEMIG indisponível no momento."
+        return None, detail
 
 
-@app.get("/energy/tariffs/{property_id}", response_model=list[TariffOut])
-def list_tariffs(property_id: int, db: Db, user: CurrentUser):
+def _catalog_row_importable(row: dict) -> bool:
+    return row.get("import_allowed") is not False and bool(row.get("valid_from")) and row.get("value_brl_kwh") is not None
+
+
+@app.get("/energy/tariffs/aneel/cemig/catalog/{property_id}")
+def list_aneel_cemig_tariff_catalog(property_id: int, db: Db, user: CurrentUser):
+    """Consulta ao vivo as tarifas vigentes da CEMIG sem armazenar dados voláteis no banco."""
     ensure_property(db, property_id, user)
-    return db.scalars(select(EnergyTariff).where(EnergyTariff.property_id == property_id).order_by(EnergyTariff.valid_from.desc())).all()
+    return _load_cemig_catalog()
+
+
+@app.post("/energy/tariffs/aneel/cemig/sync/{property_id}")
+def sync_aneel_cemig_tariffs(property_id: int, db: Db, user: CurrentUser):
+    """Executa o web scraping das tarifas vigentes da CEMIG em tempo real (sem persistência em BD)."""
+    ensure_property(db, property_id, user)
+    catalog = _load_cemig_catalog()
+    importable = [row for row in catalog["records"] if _catalog_row_importable(row)]
+    if not importable:
+        raise HTTPException(status_code=409, detail="A fonte respondeu, mas nenhuma tarifa tem unidade e vigência confirmadas.")
+    return {
+        "source": catalog.get("source"),
+        "source_reference": catalog.get("source_reference"),
+        "fetched_at": catalog.get("fetched_at"),
+        "flags": catalog.get("flags", {}),
+        "records": catalog["records"],
+        "tariffs": importable,
+    }
+
+
+@app.get("/energy/tariffs/{property_id}")
+def list_tariffs(property_id: int, db: Db, user: CurrentUser):
+    """Retorna as tarifas vigentes consultadas em tempo de execução (sem leitura/gravação em BD)."""
+    prop = ensure_property(db, property_id, user)
+    if is_demo_property(settings, user, prop):
+        return []
+    catalog, _ = _load_cemig_catalog_safe()
+    if not catalog:
+        return []
+    return [row for row in catalog.get("records", []) if _catalog_row_importable(row)]
 
 
 @app.get("/energy/estimate/{property_id}")
@@ -1159,22 +1156,208 @@ def estimate_energy(property_id: int, db: Db, user: CurrentUser, start: date | N
     period_start = datetime.combine(start, time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc)
     period_end = datetime.combine(end + timedelta(days=1), time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc)
     meters = list(db.scalars(select(Hydrometer).join(Reservoir).where(
-        Reservoir.property_id == property_id, Hydrometer.kind == "entrada", Hydrometer.is_active.is_(True)
+        Reservoir.property_id == property_id, Hydrometer.is_active.is_(True),
+        or_(Hydrometer.kind == "entrada", Hydrometer.rated_power_kw.is_not(None), Hydrometer.rated_power_cv.is_not(None)),
     ).order_by(Hydrometer.id)))
     readings = {}
     for meter in meters:
-        readings[meter.id] = db.scalars(select(HydrometerReading).where(
+        rows = db.scalars(select(HydrometerReading).where(
             HydrometerReading.hydrometer_id == meter.id,
             or_(and_(HydrometerReading.interval_start_at.is_not(None), HydrometerReading.interval_start_at < period_end, HydrometerReading.observed_at > period_start),
                 and_(HydrometerReading.interval_start_at.is_(None), HydrometerReading.observed_at >= period_start, HydrometerReading.observed_at < period_end)),
         ).order_by(HydrometerReading.observed_at, HydrometerReading.id)).all()
-    tariff_row = None if demo_property else db.scalar(select(EnergyTariff).where(EnergyTariff.property_id == property_id, EnergyTariff.valid_from <= start, (EnergyTariff.valid_until.is_(None) | (EnergyTariff.valid_until >= end))).order_by(EnergyTariff.valid_from.desc()).limit(1))
-    if tariff_row and (tariff_row.source == "simulada" or
-                       (tariff_row.source == "aneel_cemig" and tariff_row.source_reference != ANEEL_TARIFF_SOURCE_URL)):
-        tariff_row = None
-    result = energy_estimate(meters, {m.id: readings[m.id] for m in meters}, tariff_row.value_brl_kwh if tariff_row else None, period_start, period_end)
-    result.update({"property_id": property_id, "period": {"start": start.isoformat(), "end": end.isoformat()}, "tariff": tariff_row, "is_demo": demo_property})
+        readings[meter.id] = [
+            SimpleNamespace(volume_m3=row.volume_m3, flow_m3_h=row.flow_m3_h, quality=row.quality, source=row.source,
+                            unit=row.unit, interval_start_at=_aware_utc(row.interval_start_at), observed_at=_aware_utc(row.observed_at))
+            for row in rows
+        ]
+
+    live_tariffs: list[dict] = []
+    by_flag: dict[str, dict] = {}
+    tariff_error: str | None = None
+    if not demo_property:
+        catalog, tariff_error = _load_cemig_catalog_safe()
+        if catalog:
+            for row in catalog.get("records", []):
+                if not _catalog_row_importable(row):
+                    continue
+                live_tariffs.append(row)
+                key = row.get("flag_key") or tariff_flag_key(row.get("modality")) or "verde"
+                by_flag.setdefault(key, row)
+
+    base_row = by_flag.get("verde") or (live_tariffs[0] if live_tariffs else None)
+    base_rate = Decimal(str(base_row["value_brl_kwh"])) if base_row else None
+    result = energy_estimate(meters, {m.id: readings[m.id] for m in meters}, base_rate, period_start, period_end)
+    energy_kwh = result["energy_kwh"]
+    result["flag_costs"] = {
+        key: {
+            "modality": row["modality"],
+            "rate_brl_kwh": Decimal(str(row["value_brl_kwh"])),
+            "valid_from": row.get("valid_from"),
+            "valid_until": row.get("valid_until"),
+            "cost_brl": energy_kwh * Decimal(str(row["value_brl_kwh"])) if energy_kwh is not None else None,
+        }
+        for key, row in by_flag.items()
+    }
+    result.update({
+        "property_id": property_id,
+        "period": {"start": start.isoformat(), "end": end.isoformat()},
+        "tariff": base_row,
+        "live_tariffs": live_tariffs,
+        "tariff_error": tariff_error,
+        "is_demo": demo_property,
+    })
     return result
+
+
+def _demo_monthly_weather_payload(prop: Property) -> dict:
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    start = today.replace(day=1)
+    days = []
+    cursor = start
+    idx = 0
+    while cursor <= today:
+        days.append({
+            "data": cursor.isoformat(),
+            "temp_media_c": round(24.2 + (idx % 4) * 0.7, 1),
+            "chuva_mm": round(8.4 if idx % 5 == 2 else 0.0, 1),
+            "umidade_media_pct": round(66.0 + (idx % 5) * 2.5, 1),
+            "ponto_orvalho_medio_c": round(17.1 + (idx % 3) * 0.6, 1),
+            "vento_medio_kmh": round(9.8 + (idx % 4) * 1.1, 1),
+            "pressao_media_hpa": round(1013.2 + (idx % 3) * 0.8, 1),
+            "radiacao_solar_mj_m2": round(18.6 + (idx % 4) * 1.2, 2),
+        })
+        cursor += timedelta(days=1)
+        idx += 1
+    return {
+        "municipio_solicitado": prop.city,
+        "uf": prop.state,
+        "localidade_referencia": f"{prop.city} - {prop.state} (simulação)",
+        "url_fonte": None,
+        "coletado_em": datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(),
+        "altitude_m": 890.0,
+        "coordenadas": {"latitude": float(prop.latitude or -18.72), "longitude": float(prop.longitude or -47.49)},
+        "resumo_periodo": {
+            "data_inicio": start.isoformat(),
+            "data_fim": today.isoformat(),
+            "dias_analisados": len(days),
+            "temp_media_c": round(sum(d["temp_media_c"] for d in days) / max(len(days), 1), 1),
+            "chuva_acumulada_mm": round(sum(d["chuva_mm"] for d in days), 1),
+            "umidade_media_pct": round(sum(d["umidade_media_pct"] for d in days) / max(len(days), 1), 1),
+            "ponto_orvalho_medio_c": round(sum(d["ponto_orvalho_medio_c"] for d in days) / max(len(days), 1), 1),
+            "vento_medio_kmh": round(sum(d["vento_medio_kmh"] for d in days) / max(len(days), 1), 1),
+            "pressao_media_hpa": round(sum(d["pressao_media_hpa"] for d in days) / max(len(days), 1), 1),
+            "radiacao_solar_media_mj_m2": round(sum(d["radiacao_solar_mj_m2"] for d in days) / max(len(days), 1), 2),
+        },
+        "relatorio_diario": days,
+    }
+
+
+def _load_property_evaporation_inputs(db: Session, property_id: int):
+    reservoirs = list(db.scalars(select(Reservoir).where(Reservoir.property_id == property_id).order_by(Reservoir.id)))
+    level_readings_by_reservoir: dict[int, list] = {}
+    for res in reservoirs:
+        station = db.scalar(select(LevelStation).where(LevelStation.reservoir_id == res.id))
+        if station:
+            level_readings_by_reservoir[res.id] = list(
+                db.scalars(select(LevelReading).where(LevelReading.station_id == station.id).order_by(LevelReading.observed_at, LevelReading.id))
+            )
+        else:
+            level_readings_by_reservoir[res.id] = []
+
+    hydrometers = list(
+        db.scalars(select(Hydrometer).join(Reservoir).where(Reservoir.property_id == property_id).order_by(Hydrometer.id))
+    )
+    hydrometer_readings_by_meter: dict[int, list] = {}
+    for meter in hydrometers:
+        hydrometer_readings_by_meter[meter.id] = list(
+            db.scalars(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id).order_by(HydrometerReading.observed_at, HydrometerReading.id))
+        )
+    return reservoirs, level_readings_by_reservoir, hydrometers, hydrometer_readings_by_meter
+
+
+@app.post("/properties/{property_id}/meteorology/live-jobs")
+def start_live_meteorology_job(property_id: int, db: Db, user: CurrentUser):
+    """Inicia o web scraping ao vivo da meteorologia do mês atual (sem gravação no banco)."""
+    prop = ensure_property(db, property_id, user)
+    if is_demo_property(settings, user, prop):
+        return {"status": "ready", "is_demo": True, "weather": _demo_monthly_weather_payload(prop)}
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    start = today.replace(day=1)
+    return live_meteorology_jobs.start_job(
+        property_id=property_id,
+        scope=f"month:{today.year}-{today.month:02d}",
+        city=prop.city,
+        state=prop.state,
+        start_date=start.isoformat(),
+        end_date=today.isoformat(),
+        fallback_latitude=float(prop.latitude) if prop.latitude is not None else None,
+    )
+
+
+@app.get("/properties/{property_id}/meteorology/live-jobs/{job_id}")
+def poll_live_meteorology_job(property_id: int, job_id: str, db: Db, user: CurrentUser):
+    ensure_property(db, property_id, user)
+    job = live_meteorology_jobs.get_job(property_id, job_id, consume=False)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Execução de coleta não encontrada ou expirada.")
+    if job["status"] == "failed":
+        return {"status": "failed", "job_id": job_id, "error": job["error"], "progress": job["progress"]}
+    if job["status"] != "ready":
+        return {"status": "scraping", "job_id": job_id, "progress": job["progress"], "elapsed_seconds": job["elapsed_seconds"]}
+    return {"status": "ready", "is_demo": False, "weather": job["result"], "elapsed_seconds": job["elapsed_seconds"]}
+
+
+@app.post("/properties/{property_id}/evaporation/live-jobs")
+def start_live_evaporation_job(property_id: int, db: Db, user: CurrentUser):
+    """Inicia o web scraping ao vivo da meteorologia de 01/01 até hoje para cálculo de evaporação."""
+    prop = ensure_property(db, property_id, user)
+    if is_demo_property(settings, user, prop):
+        reservoirs, level_by_res, meters, readings_by_meter = _load_property_evaporation_inputs(db, property_id)
+        demo_weather_data = _demo_monthly_weather_payload(prop)
+        dashboard_data = build_evaporation_dashboard(
+            property_obj=prop,
+            reservoirs=reservoirs,
+            level_readings_by_reservoir=level_by_res,
+            hydrometers=meters,
+            hydrometer_readings_by_meter=readings_by_meter,
+            weather_data=demo_weather_data,
+        )
+        return {"status": "ready", "is_demo": True, "dashboard": dashboard_data}
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    start = date(today.year, 1, 1)
+    return live_meteorology_jobs.start_job(
+        property_id=property_id,
+        scope=f"year:{today.year}",
+        city=prop.city,
+        state=prop.state,
+        start_date=start.isoformat(),
+        end_date=today.isoformat(),
+        fallback_latitude=float(prop.latitude) if prop.latitude is not None else None,
+    )
+
+
+@app.get("/properties/{property_id}/evaporation/live-jobs/{job_id}")
+def poll_live_evaporation_job(property_id: int, job_id: str, db: Db, user: CurrentUser, reservoir_id: int | None = None):
+    prop = ensure_property(db, property_id, user)
+    job = live_meteorology_jobs.get_job(property_id, job_id, consume=False)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Execução de coleta não encontrada ou expirada.")
+    if job["status"] == "failed":
+        return {"status": "failed", "job_id": job_id, "error": job["error"], "progress": job["progress"]}
+    if job["status"] != "ready":
+        return {"status": "scraping", "job_id": job_id, "progress": job["progress"], "elapsed_seconds": job["elapsed_seconds"]}
+    reservoirs, level_by_res, meters, readings_by_meter = _load_property_evaporation_inputs(db, property_id)
+    dashboard_data = build_evaporation_dashboard(
+        property_obj=prop,
+        reservoirs=reservoirs,
+        level_readings_by_reservoir=level_by_res,
+        hydrometers=meters,
+        hydrometer_readings_by_meter=readings_by_meter,
+        weather_data=job["result"],
+        selected_reservoir_id=reservoir_id,
+    )
+    return {"status": "ready", "is_demo": False, "dashboard": dashboard_data, "elapsed_seconds": job["elapsed_seconds"]}
 
 
 @app.get("/evaporation/estimate/{property_id}")
@@ -1187,141 +1370,6 @@ def estimate_evaporation(property_id: int, db: Db, user: CurrentUser):
     result = water_balance(area_m2=None, duration_days=None, rain_mm=None, inflow_m3=None, outflow_m3=None, other_outflow_m3=None, initial_volume_m3=None, final_volume_m3=None)
     result["history"] = _integration_routes.monthly_history(property_id, db, user, datetime.now(ZoneInfo("America/Sao_Paulo")).year)["history"]
     return result
-
-
-@app.get("/alerts/{property_id}", response_model=list[AlertOut])
-def get_alerts(property_id: int, db: Db, user: CurrentUser, status_filter: str | None = Query(default=None, alias="status", pattern="^(open|resolved)$"), skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-    ensure_property(db, property_id, user)
-    stmt = select(Alert).where(Alert.property_id == property_id).order_by(Alert.occurred_at.desc()).offset(skip).limit(limit)
-    if status_filter:
-        stmt = stmt.where(Alert.status == status_filter)
-    return db.scalars(stmt).all()
-
-
-@app.post("/alerts/{property_id}/evaluate", response_model=AlertEvaluationOut)
-def evaluate_property_alerts(property_id: int, db: Db, user: CurrentUser):
-    ensure_property(db, property_id, user)
-    now = datetime.now(ZoneInfo("America/Sao_Paulo"))
-    today = now.date()
-    candidates: dict[str, dict] = {}
-    threshold = settings.alert_stale_after_hours
-    evidence = {"hydrometers": [], "stations": [], "permits": [], "latest_collection": None}
-    collection = db.scalar(select(CollectionRun).where(CollectionRun.property_id == property_id).order_by(CollectionRun.id.desc()).limit(1))
-    if collection and collection.status == "failed":
-        fingerprint = f"collection-failed:{collection.source}:{collection.station_id}"
-        candidates[fingerprint] = {"fingerprint": fingerprint, "origin": collection.source, "rule": "Falha na coleta", "severity": "warning",
-            "details": {"collection_run_id": collection.id, "source": collection.source, "started_at": collection.started_at.isoformat(), "message": collection.message}}
-
-    for meter in db.scalars(select(Hydrometer).join(Reservoir).where(Reservoir.property_id == property_id, Hydrometer.is_active.is_(True)).order_by(Hydrometer.id)).all():
-        latest = db.scalar(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id, ~HydrometerReading.quality.like("inconsistente%")).order_by(HydrometerReading.observed_at.desc()).limit(1))
-        evidence["hydrometers"].append({"id": meter.id, "latest_reading_id": latest.id if latest else None, "source": latest.source if latest else None, "observed_at": latest.observed_at.isoformat() if latest else None, "outorga_id": meter.outorga_id})
-        stale = stale_measurement_candidate("hidrômetro", meter.id, meter.name, latest.observed_at if latest else None, meter.created_at, now, threshold)
-        if stale:
-            candidates[stale["fingerprint"]] = stale
-        pending = missing_outorga_candidate(meter)
-        if pending:
-            candidates[pending["fingerprint"]] = pending
-        pending_quality = HydrometerReading.quality.like("pendente%") | HydrometerReading.quality.like("inconsistente%")
-        for reading in db.scalars(select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id, pending_quality).order_by(HydrometerReading.observed_at.desc())).all():
-            review = quality_review_candidate(meter, reading)
-            if review:
-                candidates[review["fingerprint"]] = review
-
-    for station in db.scalars(select(LevelStation).join(Reservoir).where(Reservoir.property_id == property_id).order_by(LevelStation.id)).all():
-        latest_level = db.scalar(select(LevelReading).where(LevelReading.station_id == station.id, ~LevelReading.quality.like("inconsistente%"), ~LevelReading.quality.like("inconclusiva%")).order_by(LevelReading.observed_at.desc()).limit(1))
-        evidence["stations"].append({"id": station.id, "latest_reading_id": latest_level.id if latest_level else None, "source": latest_level.source if latest_level else None, "observed_at": latest_level.observed_at.isoformat() if latest_level else None})
-        stale = stale_measurement_candidate("nível", station.id, station.name, latest_level.observed_at if latest_level else None, station.created_at, now, threshold)
-        if stale:
-            candidates[stale["fingerprint"]] = stale
-        pending_level_quality = LevelReading.quality.like("pendente%") | LevelReading.quality.like("inconsistente%") | LevelReading.quality.like("inconclusiva%")
-        for reading in db.scalars(select(LevelReading).where(LevelReading.station_id == station.id, pending_level_quality).order_by(LevelReading.observed_at.desc())).all():
-            review = level_quality_review_candidate(station, reading)
-            if review:
-                candidates[review["fingerprint"]] = review
-
-    permits = db.scalars(select(Outorga).options(selectinload(Outorga.demands)).where(Outorga.property_id == property_id, Outorga.is_active.is_(True)).order_by(Outorga.id)).all()
-    for permit in permits:
-        evidence["permits"].append({"id": permit.id, "valid_until": permit.valid_until.isoformat()})
-        expired = expired_outorga_candidate(permit, today)
-        if expired:
-            candidates[expired["fingerprint"]] = expired
-        demand = next((d for d in permit.demands if d.month == today.month), None)
-        if not demand:
-            continue
-        meter_ids = db.scalars(select(Hydrometer.id).join(Reservoir).where(Reservoir.property_id == property_id,
-            Hydrometer.kind == "entrada", Hydrometer.is_active.is_(True))).all()
-        start = datetime.combine(today.replace(day=1), time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc)
-        end = datetime.combine(today + timedelta(days=1), time.min, ZoneInfo("America/Sao_Paulo")).astimezone(timezone.utc)
-        readings = readings_for_outorga_period(db, property_id, permit.id, start, end)
-        evidence["permits"][-1].update({"demand_id": demand.id, "meter_ids": meter_ids, "reading_ids": [r.id for r in readings], "period_start": start.isoformat(), "period_end": end.isoformat()})
-        for candidate in daily_extrapolation_candidates(permit, demand, readings, today.year, today.month):
-            candidates[candidate["fingerprint"]] = candidate
-
-    created = 0
-    reopened = 0
-    automatically_resolved = 0
-    for fingerprint, candidate in candidates.items():
-        alert = db.scalar(select(Alert).where(Alert.fingerprint == fingerprint))
-        if alert is None:
-            db.add(Alert(property_id=property_id, fingerprint=fingerprint, origin=candidate["origin"], rule=candidate["rule"], details=candidate["details"], occurred_at=now, severity=candidate["severity"], status="open", resolution_history=[]))
-            created += 1
-        elif alert.status == "resolved":
-            history = list(alert.resolution_history or [])
-            history.append({"event": "reopened", "at": now.isoformat(), "user_id": user.id, "reason": "A condição foi encontrada novamente."})
-            alert.resolution_history = history
-            alert.status = "open"
-            alert.resolved_at = None
-            alert.resolved_by_id = None
-            alert.details = candidate["details"]
-            alert.severity = candidate["severity"]
-            reopened += 1
-        else:
-            alert.details = candidate["details"]
-            alert.severity = candidate["severity"]
-
-    active_fingerprints = set(candidates)
-    reconcilable_prefixes = ("stale:", "missing-outorga:", "expired-outorga:", "reading-review:", "collection-failed:")
-    open_alerts = db.scalars(select(Alert).where(Alert.property_id == property_id, Alert.status == "open")).all()
-    for alert in open_alerts:
-        if not alert.fingerprint.startswith(reconcilable_prefixes) or alert.fingerprint in active_fingerprints:
-            continue
-        history = list(alert.resolution_history or [])
-        history.append({"event": "resolved_automatically", "at": now.isoformat(), "user_id": user.id, "reason": "A condição monitorada não apareceu na avaliação atual."})
-        alert.resolution_history = history
-        alert.status = "resolved"
-        alert.resolved_at = now
-        alert.resolved_by_id = user.id
-        automatically_resolved += 1
-
-    if collection:
-        evidence["latest_collection"] = {"id": collection.id, "source": collection.source, "status": collection.status, "started_at": collection.started_at.isoformat()}
-    evidence["candidate_details"] = candidates
-    evidence["stale_after_hours"] = threshold
-    db.add(AlertEvaluation(property_id=property_id, user_id=user.id, evaluated_at=now,
-        rules=["medição atrasada", "outorga ausente ou vencida", "leitura pendente", "excesso diário cadastrado", "falha da última coleta"], evidence=jsonable_encoder(evidence)))
-    db.commit()
-    active_count = len(db.scalars(select(Alert.id).where(Alert.property_id == property_id, Alert.status == "open")).all())
-    result_alerts = db.scalars(select(Alert).where(Alert.property_id == property_id).order_by(Alert.occurred_at.desc()).limit(100)).all()
-    return {"created": created, "reopened": reopened, "automatically_resolved": automatically_resolved, "active": active_count, "alerts": result_alerts}
-
-
-@app.post("/alerts/{alert_id}/resolve", response_model=AlertOut)
-def resolve_alert(alert_id: int, data: AlertResolveIn, db: Db, user: CurrentUser):
-    alert = db.get(Alert, alert_id)
-    if not alert:
-        raise HTTPException(status_code=404, detail="Alerta não encontrado")
-    ensure_property(db, alert.property_id, user)
-    if alert.status == "open":
-        now = datetime.now(ZoneInfo("America/Sao_Paulo"))
-        history = list(alert.resolution_history or [])
-        history.append({"event": "resolved", "at": now.isoformat(), "user_id": user.id, "note": data.note})
-        alert.resolution_history = history
-        alert.status = "resolved"
-        alert.resolved_at = now
-        alert.resolved_by_id = user.id
-        db.commit()
-        db.refresh(alert)
-    return alert
 
 
 @app.get("/dashboard/{property_id}")

@@ -51,10 +51,6 @@ const balanceHistory = [315, 278, 435].map((loss_residual_m3, index) => ({
 const geometry = buildPolygonKml([
   [-18.7205, -47.491], [-18.7205, -47.489], [-18.7225, -47.489], [-18.7225, -47.491],
 ], reservoir.name)
-const alert = {
-  id: 8, severity: 'warning', rule: 'Leitura pendente de revisão', status: 'open',
-  origin: 'Simulação', occurred_at: observedAt, details: { message: 'Exemplo de evento recebido com intervalo incompleto.' },
-}
 
 const fixtures = new Map([
   ['/auth/session', { authenticated: true, user: { id: -5186, email: 'preview@example.invalid', name: 'Prévia do Triton', role: 'user' } }],
@@ -78,13 +74,11 @@ const fixtures = new Map([
     pumps: [{ hydrometer_id: 4, name: meters[0].name, kwh: 252, status: '14 horas simuladas × 18 kW' }],
   }],
   ['/evaporation/estimate/1', { ...balanceHistory.at(-1), history: balanceHistory, is_demo: true }],
-  ['/alerts/1', [alert]],
   ['/properties/1/meteorology', {
     station: weatherStation, is_demo: true, latest_observations: observations,
     recent_observations: observations, last_observation_at: observedAt, last_collected_at: observedAt,
   }],
   ['/properties/1/permit-documents', []],
-  ['/reservoirs/2/stage-volume-curves', []],
   ['/hydrometers/4/outorga-links', [{ id: 1, outorga_id: permit.id, valid_from_at: '2026-01-01T03:00:00Z' }]],
   ...['/outorgas/3/history', '/hydrometers/4/history', '/hydrometers/5/history',
     '/hydrometers/4/totalizer-events', '/hydrometers/5/totalizer-events'].map((path) => [path, []]),
@@ -94,7 +88,6 @@ export function mockRequest(config) {
   const path = config.url
   const status = config.method !== 'get' ? 405 : fixtures.has(path) ? 200 : 404
   let data = fixtures.get(path)
-  if (path === '/alerts/1' && config.params?.status === 'resolved') data = []
   if (Array.isArray(data)) {
     const skip = config.params?.skip ?? 0
     data = data.slice(skip, skip + (config.params?.limit ?? data.length))

@@ -447,24 +447,6 @@ class LevelImageConfirmationOut(BaseModel):
     reading: LevelReadingOut
 
 
-class TariffIn(BaseModel):
-    property_id: int
-    distributor: str = Field(min_length=2, max_length=100)
-    tariff_class: str = Field(min_length=2, max_length=80)
-    modality: str = Field(min_length=2, max_length=80)
-    locality: str | None = Field(default=None, max_length=100)
-    value_brl_kwh: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
-    valid_from: date
-    valid_until: date | None = None
-    source: Literal["manual"] = "manual"
-
-    @model_validator(mode="after")
-    def date_range(self):
-        if self.valid_until and self.valid_until < self.valid_from:
-            raise ValueError("Período de tarifa inválido")
-        return self
-
-
 class TariffOut(ORMModel):
     id: int
     property_id: int
@@ -485,33 +467,6 @@ class TariffOut(ORMModel):
 class AneelTariffImportIn(BaseModel):
     property_id: int
     source_row_id: int = Field(ge=1)
-
-
-class AlertOut(ORMModel):
-    id: int
-    property_id: int
-    origin: str
-    rule: str
-    fingerprint: str
-    details: dict
-    occurred_at: datetime
-    severity: str
-    status: str
-    resolved_at: datetime | None
-    resolved_by_id: int | None
-    resolution_history: list
-
-
-class AlertResolveIn(BaseModel):
-    note: str | None = Field(default=None, max_length=500)
-
-
-class AlertEvaluationOut(BaseModel):
-    created: int
-    reopened: int
-    automatically_resolved: int
-    active: int
-    alerts: list[AlertOut]
 
 
 class MeteorologicalStationIn(BaseModel):

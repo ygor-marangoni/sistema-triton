@@ -34,10 +34,6 @@
       "value": ""
     },
     {
-      "key": "alertId",
-      "value": ""
-    },
-    {
       "key": "inmetStationCode",
       "value": ""
     },
@@ -269,23 +265,6 @@
           }
         },
         {
-          "name": "POST hidrômetro pendente de outorga para gerar alerta",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"reservoir_id\": {{reservoirId}},\n  \"name\": \"Captação sem vínculo documental (demonstração)\",\n  \"kind\": \"entrada\"\n}"
-            },
-            "url": "{{baseUrl}}/hydrometers"
-          }
-        },
-        {
           "name": "POST leitura de hidrômetro",
           "request": {
             "method": "POST",
@@ -489,52 +468,6 @@
           "request": {
             "method": "GET",
             "url": "{{baseUrl}}/level-image-reviews/{{levelImageReviewId}}/history"
-          }
-        }
-      ]
-    },
-    {
-      "name": "Alertas",
-      "item": [
-        {
-          "name": "POST avaliar alertas da propriedade",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "exec": [
-                  "if (pm.response.code === 200) { const alert = pm.response.json().alerts.find((item) => item.status === 'open'); if (alert) pm.collectionVariables.set('alertId', alert.id) }"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "url": "{{baseUrl}}/alerts/{{propertyId}}/evaluate"
-          }
-        },
-        {
-          "name": "GET alertas em aberto",
-          "request": {
-            "method": "GET",
-            "url": "{{baseUrl}}/alerts/{{propertyId}}?status=open&skip=0&limit=50"
-          }
-        },
-        {
-          "name": "POST marcar alerta conferido",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"note\": \"Conferido pelo responsável no fluxo de demonstração.\"\n}"
-            },
-            "url": "{{baseUrl}}/alerts/{{alertId}}/resolve"
           }
         }
       ]

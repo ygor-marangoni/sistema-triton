@@ -379,16 +379,6 @@ class StageVolumeCurve(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
 
-class AlertEvaluation(Base):
-    __tablename__ = "alert_evaluations"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="RESTRICT"), index=True, nullable=False)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
-    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    rules: Mapped[list] = mapped_column(JSON, nullable=False)
-    evidence: Mapped[dict] = mapped_column(JSON, nullable=False)
-
-
 class NormalizedTelemetry(Base):
     __tablename__ = "normalized_telemetry"
     __table_args__ = (UniqueConstraint("property_id", "component_type", "component_id", "source", "origin_id", name="uq_normalized_telemetry_origin"),)
@@ -454,24 +444,3 @@ class TotalizerEvent(Base):
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
-
-
-class Alert(Timestamped, Base):
-    __tablename__ = "alerts"
-    __table_args__ = (
-        UniqueConstraint("fingerprint", name="uq_alert_fingerprint"),
-        CheckConstraint("severity IN ('info', 'warning', 'critical')", name="ck_alert_severity"),
-        CheckConstraint("status IN ('open', 'resolved')", name="ck_alert_status"),
-    )
-    id: Mapped[int] = mapped_column(primary_key=True)
-    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True, nullable=False)
-    fingerprint: Mapped[str] = mapped_column(String(220), nullable=False)
-    origin: Mapped[str] = mapped_column(String(80), nullable=False)
-    rule: Mapped[str] = mapped_column(String(160), nullable=False)
-    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
-    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
-    severity: Mapped[str] = mapped_column(String(20), default="warning", nullable=False)
-    status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    resolved_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    resolution_history: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
