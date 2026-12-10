@@ -1,6 +1,5 @@
 import { api } from '../api/client'
 
-// Existing screens paginate locally; collect every API page so later records remain accessible.
 async function listAll(path, params = {}) {
   const data = []
   let skip = 0
@@ -43,48 +42,28 @@ export const waterService = {
   outorgas: (propertyId) => listAll(`/properties/${propertyId}/outorgas`),
   annualOutorgaUsage: (id, year) => api.get(`/outorgas/${id}/usage/annual`, { params: { year } }),
   createOutorga: (data) => api.post('/outorgas', data),
+  editPermit: (id, data) => api.patch(`/outorgas/${id}`, data),
+  permitState: (id, is_active) => api.patch(`/outorgas/${id}/state`, { is_active }),
   updateDemand: (outorgaId, month, data) => api.patch(`/outorgas/${outorgaId}/monthly-demands/${month}`, data),
   meters: (propertyId) => listAll('/hydrometers', { property_id: propertyId }),
   createMeter: (data) => api.post('/hydrometers', data),
   editMeter: (id, data) => api.patch(`/hydrometers/${id}`, data),
   meterState: (id, is_active) => api.patch(`/hydrometers/${id}/state`, { is_active }),
-  meterHistory: (id, params = {}) => api.get(`/hydrometers/${id}/history`, { params }),
-  meterEvents: (id, params = {}) => api.get(`/hydrometers/${id}/totalizer-events`, { params }),
-  createMeterEvent: (id, data) => api.post(`/hydrometers/${id}/totalizer-events`, data),
-  meterOutorgaLinks: (id, params = {}) => api.get(`/hydrometers/${id}/outorga-links`, { params }),
-  createMeterOutorgaLink: (id, data) => api.post(`/hydrometers/${id}/outorga-links`, data),
-  closeMeterOutorgaLink: (id, data) => api.post(`/hydrometer-outorga-links/${id}/close`, data),
-  reviewMeterReading: (id, data) => api.post(`/hydrometer-readings/${id}/review`, data),
-  reviewLevelReading: (id, data) => api.post(`/level-readings/${id}/review`, data),
-  editPermit: (id, data) => api.patch(`/outorgas/${id}`, data),
-  permitState: (id, is_active) => api.patch(`/outorgas/${id}/state`, { is_active }),
-  permitHistory: (id, params = {}) => api.get(`/outorgas/${id}/history`, { params }),
   readMeter: (id, data) => api.post(`/hydrometers/${id}/readings`, data),
   stations: (propertyId) => listAll('/level-stations', { property_id: propertyId }),
   createStation: (data) => api.post('/level-stations', data),
   updateStation: (id, data) => api.patch(`/level-stations/${id}`, data),
   deleteStation: (id) => api.delete(`/level-stations/${id}`),
   readLevel: (id, data) => api.post(`/level-stations/${id}/readings`, data),
-  tariffs: (propertyId) => api.get(`/energy/tariffs/${propertyId}`),
-  syncCemigTariffs: (propertyId) => api.post(`/energy/tariffs/aneel/cemig/sync/${propertyId}`),
   energy: (propertyId) => api.get(`/energy/estimate/${propertyId}`),
-  evaporation: (propertyId) => api.get(`/evaporation/estimate/${propertyId}`),
   startLiveEvaporation: (propertyId) => api.post(`/properties/${propertyId}/evaporation/live-jobs`),
   pollLiveEvaporation: (propertyId, jobId, reservoirId = null) => api.get(`/properties/${propertyId}/evaporation/live-jobs/${jobId}`, { params: reservoirId ? { reservoir_id: reservoirId } : {} }),
-  recordBalance: (reservoirId, data) => api.post(`/reservoirs/${reservoirId}/water-balance/monthly`, data),
-  calculateAutomaticBalance: (reservoirId, year, month) => api.post(`/reservoirs/${reservoirId}/water-balance/monthly/automatic`, null, { params: { year, month } }),
-  createOtherOutflow: (reservoirId, data) => api.post(`/reservoirs/${reservoirId}/water-balance/other-outflows`, data),
-  reviewOtherOutflow: (id, data) => api.post(`/water-balance/other-outflows/${id}/review`, data),
-  balanceSourceEvidence: (reservoirId, year, month, params = {}) => api.get(`/reservoirs/${reservoirId}/water-balance/source-evidence`, { params: { year, month, ...params } }),
-  createRainfallInterval: (propertyId, data) => api.post(`/properties/${propertyId}/rainfall-intervals`, data),
-  reviewRainfall: (id, data) => api.post(`/meteorological-observations/${id}/review`, data),
-  balanceHistory: (propertyId, year) => api.get(`/properties/${propertyId}/water-balance/monthly`, { params: { year } }),
-  permitDocuments: (propertyId, params = {}) => api.get(`/properties/${propertyId}/permit-documents`, { params }),
-  uploadPermitDocument: (propertyId, file) => { const form = new FormData(); form.append('file', file); return api.post(`/properties/${propertyId}/permit-documents`, form, { headers: { 'Content-Type': undefined } }) },
+  uploadPermitDocument: (propertyId, file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post(`/properties/${propertyId}/permit-documents`, form, { headers: { 'Content-Type': undefined } })
+  },
   permitDocumentFile: (id) => api.get(`/permit-documents/${id}/file`, { responseType: 'blob' }),
-  reviewPermitDocument: (id, data) => api.post(`/permit-documents/${id}/review`, data),
-  extractPermitField: (id, data) => api.post(`/permit-documents/${id}/extract`, data),
-  permitDocumentHistory: (id, params = {}) => api.get(`/permit-documents/${id}/history`, { params }),
 }
 
 export const meteorologyService = {

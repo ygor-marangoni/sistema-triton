@@ -20,24 +20,17 @@ from pwdlib import PasswordHash
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from app.core.config import get_settings
-from app.db.session import get_db
-from app.models import CollectionRun, DemandRevision, EnergyTariff, Hydrometer, HydrometerOutorgaLink, HydrometerReading, LevelImageReview, LevelImageReviewRevision, LevelReading, LevelStation, ManagedDocument, MeteorologicalObservation, MeteorologicalStation, MonthlyDemand, NormalizedTelemetry, Outorga, Property, RecordRevision, Reservoir, StageVolumeCurve, User
-from app.schemas import CurveIn, DocumentReviewIn, MeterEdit, PermitEdit, RecordStateIn
-from app.services.stage_volume import interpolate_volume
+from app.config import get_settings
+from app.database import get_db
+from app.models import Hydrometer, HydrometerReading, LevelReading, LevelStation, ManagedDocument, MonthlyDemand, Outorga, Property, Reservoir, User
 from app.services.permit_pdf import MAX_PDF_BYTES, inspect_pdf
-from app.schemas import AdminPropertyIn, AdminUserIn, AdminUserPatch, AneelTariffImportIn, CollectionRunOut, DemandOut, DemandPatch, HydrometerIn, HydrometerOut, HydrometerReadingIn, HydrometerReadingOut, LevelImageConfirmationOut, LevelImageReviewOut, LevelImageReviewRevisionOut, LevelImageSuggestionIn, LevelReadingIn, LevelReadingOut, LevelStationIn, LevelStationOut, LevelStationUpdate, LoginIn, MeteorologicalObservationOut, MeteorologicalStationIn, MeteorologicalStationOut, MeteorologyOut, MeteorologySyncIn, MeteorologySyncOut, OutorgaIn, OutorgaOut, PropertyIn, PropertyOut, PropertyPatch, RegisterIn, ReservoirIn, ReservoirMapOut, ReservoirOut, RulerCalibrationIn, TariffOut, UserOut
-from app.services.domain import compare_month, energy_estimate, reservoir_volume, water_balance
-from app.services.permit_links import resolve_link
-from app.services.demo import demo_balance, demo_weather, is_demo_property
+from app.schemas import AdminPropertyIn, AdminUserIn, AdminUserPatch, DemandOut, DemandPatch, HydrometerIn, HydrometerOut, HydrometerReadingIn, HydrometerReadingOut, LevelReadingIn, LevelReadingOut, LevelStationIn, LevelStationOut, LevelStationUpdate, LoginIn, MeterEdit, OutorgaIn, OutorgaOut, PermitEdit, PropertyIn, PropertyOut, PropertyPatch, RecordStateIn, RegisterIn, ReservoirIn, ReservoirMapOut, ReservoirOut, UserOut
+from app.services.domain import compare_month, energy_estimate, reservoir_volume
+from app.services.demo import is_demo_property
 from app.services.evaporation import build_evaporation_dashboard, live_meteorology_jobs
 from app.services.geometry import validate_polygon_kml as validate_kml_polygon
-from app.integrations.inmet import InmetAdapter, InmetError, load_csv_schema
 from app.scrappings.web_scrapping_tarifaCemig import AneelTariffError, CEMIG_TARIFFS_URL, SOURCE_URL as ANEEL_TARIFF_SOURCE_URL, fetch_cemig_application_rows, scrape_cemig_b2_rural_tariffs, tariff_flag_key
 _default_fetch_cemig_application_rows = fetch_cemig_application_rows
-from app.services.ruler_images import RulerImageError, calibrated_level, persist_original, resolve_private_image, sanitize_original_filename, validate_and_analyze_image
 
 settings = get_settings()
 password_hash = PasswordHash.recommended()
@@ -137,47 +130,12 @@ def ensure_level_station(db: Session, station_id: int, user: User) -> LevelStati
     return station
 
 
-def ensure_level_image_review(db: Session, review_id: int, user: User) -> LevelImageReview:
-    review = db.get(LevelImageReview, review_id)
-    if not review:
-        raise HTTPException(status_code=404, detail="Image review not found")
-    ensure_property(db, review.property_id, user)
-    return review
-
-
-def append_level_image_revision(db: Session, review: LevelImageReview, user: User, action_name: str, previous: dict, corrected: dict) -> None:
-    db.add(LevelImageReviewRevision(
-        review_id=review.id,
-        user_id=user.id,
-        action=action_name,
-        previous_values=previous,
-        corrected_values=corrected,
-    ))
-
-
-def mark_image_review_pending(review: LevelImageReview, db: Session) -> None:
-    if review.status == "confirmed":
-        reading = db.scalar(select(LevelReading).where(LevelReading.image_review_id == review.id))
-        if reading:
-            reading.quality = "inconclusiva: revisao reaberta; confirme a correcao"
-    review.status = "pending_review"
-    review.confirmed_level_m = None
-    review.reviewed_by_id = None
-    review.reviewed_at = None
-
-
 def ensure_outorga(db: Session, outorga_id: int, user: User) -> Outorga:
     outorga = db.get(Outorga, outorga_id)
     if not outorga:
         raise HTTPException(status_code=404, detail="Outorga não encontrada")
     ensure_property(db, outorga.property_id, user)
     return outorga
-
-
-def append_record_revision(db, user, property_id, record_type, record_id, action, previous, new):
-    db.add(RecordRevision(property_id=property_id, user_id=user.id, record_type=record_type,
-                          record_id=record_id, action=action, previous_values=jsonable_encoder(previous),
-                          new_values=jsonable_encoder(new)))
 
 
 def property_view(prop: Property) -> dict:
@@ -198,131 +156,6 @@ def health(db: Db):
     except SQLAlchemyError:
         raise HTTPException(status_code=503, detail="Banco de dados indisponível")
     return {"status": "ok", "service": "triton-api", "database": "connected"}
-
-
-def _weather_mapping_status() -> tuple[bool, str, list[str]]:
-    try:
-        schema = load_csv_schema(settings.inmet_csv_schema_json)
-        return True, "Mapeamento do arquivo oficial configurado.", sorted(schema.variables)
-    except InmetError as exc:
-        return False, str(exc), []
-
-
-@app.put("/properties/{property_id}/meteorology/station", response_model=MeteorologicalStationOut)
-def configure_meteorological_station(property_id: int, data: MeteorologicalStationIn, db: Db, user: CurrentUser):
-    ensure_property(db, property_id, user)
-    records = list(db.scalars(select(MeteorologicalStation).where(MeteorologicalStation.property_id == property_id, MeteorologicalStation.source == "INMET")))
-    station = next((item for item in records if item.station_code == data.station_code), None)
-    if station is None:
-        station = MeteorologicalStation(property_id=property_id, source="INMET", station_code=data.station_code)
-        db.add(station)
-    for item in records:
-        item.is_active = item.id == station.id if station.id is not None else False
-    station.name = data.name.strip()
-    station.city = data.city.strip() if data.city else None
-    station.state = data.state.upper() if data.state else None
-    station.latitude = data.latitude
-    station.longitude = data.longitude
-    station.is_active = True
-    db.commit()
-    db.refresh(station)
-    return station
-
-
-@app.get("/properties/{property_id}/meteorology", response_model=MeteorologyOut)
-def get_meteorology(property_id: int, db: Db, user: CurrentUser, skip: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=500)):
-    prop = ensure_property(db, property_id, user)
-    if is_demo_property(settings, user, prop):
-        result = demo_weather(property_id)
-        result["recent_observations"] = result["recent_observations"][skip:skip + limit]
-        return result
-    station = db.scalar(select(MeteorologicalStation).where(MeteorologicalStation.property_id == property_id, MeteorologicalStation.source == "INMET", MeteorologicalStation.is_active.is_(True)).order_by(MeteorologicalStation.id.desc()))
-    configured, configuration_message, configured_variables = _weather_mapping_status()
-    if station is None:
-        return {"station": None, "configured": configured, "configuration_message": configuration_message, "configured_variables": configured_variables, "latest_observations": [], "recent_observations": [], "last_observation_at": None, "last_collected_at": None, "last_collection": None}
-    query = select(MeteorologicalObservation).where(MeteorologicalObservation.property_id == property_id, MeteorologicalObservation.station_id == station.id, MeteorologicalObservation.is_valid.is_(True))
-    recent = list(db.scalars(query.order_by(MeteorologicalObservation.observed_at.desc(), MeteorologicalObservation.id.desc()).offset(skip).limit(limit)))
-    latest_by_variable: dict[str, MeteorologicalObservation] = {}
-    for variable in ("temperature_air", "relative_humidity", "wind_speed", "wind_direction", "precipitation", "solar_radiation"):
-        item = db.scalar(query.where(MeteorologicalObservation.variable == variable).order_by(MeteorologicalObservation.observed_at.desc(), MeteorologicalObservation.id.desc()).limit(1))
-        if item:
-            latest_by_variable[variable] = item
-    latest = list(latest_by_variable.values())
-    last_collection = db.scalar(select(CollectionRun).where(CollectionRun.property_id == property_id, CollectionRun.station_id == station.id, CollectionRun.source == "INMET").order_by(CollectionRun.started_at.desc()).limit(1))
-    return {
-        "station": station,
-        "configured": configured,
-        "configuration_message": configuration_message,
-        "configured_variables": configured_variables,
-        "latest_observations": latest,
-        "recent_observations": recent,
-        "last_observation_at": max((item.observed_at for item in latest), default=None),
-        "last_collected_at": max((item.collected_at for item in latest), default=None),
-        "last_collection": last_collection,
-    }
-
-
-@app.post("/properties/{property_id}/meteorology/sync", response_model=MeteorologySyncOut)
-def synchronize_meteorology(property_id: int, data: MeteorologySyncIn, db: Db, user: CurrentUser):
-    ensure_property(db, property_id, user)
-    station = db.scalar(select(MeteorologicalStation).where(MeteorologicalStation.property_id == property_id, MeteorologicalStation.source == "INMET", MeteorologicalStation.is_active.is_(True)).order_by(MeteorologicalStation.id.desc()))
-    if station is None:
-        raise HTTPException(status_code=409, detail="Cadastre a estação INMET da propriedade antes de sincronizar")
-    current_year = datetime.now(timezone.utc).year
-    if data.year > current_year:
-        raise HTTPException(status_code=422, detail="O ano solicitado ainda não ocorreu")
-    started_at = datetime.now(timezone.utc)
-    run = CollectionRun(property_id=property_id, station_id=station.id, source="INMET", requested_year=data.year, started_at=started_at, status="running", imported_count=0)
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-    try:
-        schema = load_csv_schema(settings.inmet_csv_schema_json)
-        adapter = InmetAdapter(schema, timeout_seconds=settings.inmet_timeout_seconds, cache_ttl_seconds=settings.inmet_cache_ttl_seconds, max_archive_bytes=settings.inmet_max_archive_bytes, max_uncompressed_bytes=settings.inmet_max_uncompressed_bytes)
-        observations = adapter.collect(data.year, station.station_code)
-        values = [{
-            "property_id": property_id,
-            "station_id": station.id,
-            "source": "INMET",
-            "station_code": station.station_code,
-            "variable": item.variable,
-            "value": item.value,
-            "unit": item.unit,
-            "observed_at": item.observed_at,
-            "collected_at": item.collected_at,
-            "is_valid": True,
-            "quality": item.quality,
-        } for item in observations]
-        inserted_count = 0
-        if values:
-            dialect = db.get_bind().dialect.name
-            if dialect == "postgresql":
-                statement = pg_insert(MeteorologicalObservation).values(values).on_conflict_do_nothing(constraint="uq_weather_property_station_observation")
-            elif dialect == "sqlite":
-                statement = sqlite_insert(MeteorologicalObservation).values(values).on_conflict_do_nothing(index_elements=["property_id", "station_id", "variable", "observed_at"])
-            else:
-                raise InmetError("Banco sem suporte à gravação idempotente habilitado para esta integração.")
-            # psycopg may report rowcount=-1 for INSERT ... ON CONFLICT;
-            # count returned IDs so the import summary reflects actual inserts.
-            result = db.execute(statement.returning(MeteorologicalObservation.id))
-            inserted_count = len(result.scalars().all())
-        last_valid_at = max((item.observed_at for item in observations), default=None)
-        run.status = "success"
-        run.message = "Arquivo validado; sem valores meteorológicos válidos para esta estação/ano." if not observations else "Arquivo oficial processado; observações brutas preservadas sem validação meteorológica."
-        run.imported_count = inserted_count
-        run.last_valid_at = last_valid_at
-        run.finished_at = datetime.now(timezone.utc)
-        db.commit()
-        return {"status": run.status, "imported_count": inserted_count, "message": run.message, "last_valid_at": last_valid_at}
-    except InmetError as exc:
-        db.rollback()
-        run = db.get(CollectionRun, run.id)
-        run.status = "failed"
-        run.message = str(exc)
-        run.imported_count = 0
-        run.finished_at = datetime.now(timezone.utc)
-        db.commit()
-        return {"status": run.status, "imported_count": 0, "message": run.message, "last_valid_at": run.last_valid_at}
 
 
 @app.post("/auth/register", status_code=201, response_model=UserOut)
@@ -430,11 +263,8 @@ def delete_property(property_id: int, db: Db, user: CurrentUser):
     if not prop or prop.owner_id != user.id:
         raise HTTPException(status_code=404, detail="Propriedade não encontrada")
     if not prop.is_archived:
-        previous = {"is_archived": prop.is_archived, "archived_at": prop.archived_at}
         prop.is_archived = True
         prop.archived_at = datetime.now(timezone.utc)
-        append_record_revision(db, user, prop.id, "property", prop.id, "archive", previous,
-                               {"is_archived": prop.is_archived, "archived_at": prop.archived_at})
         db.commit()
 
 
@@ -444,11 +274,8 @@ def restore_property(property_id: int, db: Db, user: CurrentUser):
     if not prop or prop.owner_id != user.id:
         raise HTTPException(status_code=404, detail="Propriedade não encontrada")
     if prop.is_archived:
-        previous = {"is_archived": prop.is_archived, "archived_at": prop.archived_at}
         prop.is_archived = False
         prop.archived_at = None
-        append_record_revision(db, user, prop.id, "property", prop.id, "restore", previous,
-                               {"is_archived": prop.is_archived, "archived_at": prop.archived_at})
     db.commit()
     db.refresh(prop)
     return property_view(prop)
@@ -549,7 +376,23 @@ def create_outorga(data: OutorgaIn, db: Db, user: CurrentUser):
     db.add(outorga); db.flush()
     if doc is not None:
         doc.outorga_id = outorga.id
-    append_record_revision(db, user, outorga.property_id, "outorga", outorga.id, "create", {}, data.model_dump())
+    db.commit(); db.refresh(outorga)
+    return outorga
+
+
+@app.patch("/outorgas/{outorga_id}", response_model=OutorgaOut)
+def edit_permit(outorga_id: int, data: PermitEdit, db: Db, user: CurrentUser):
+    outorga = ensure_outorga(db, outorga_id, user)
+    for key, value in data.model_dump().items():
+        setattr(outorga, key, value.upper() if key == "state" else value)
+    db.commit(); db.refresh(outorga)
+    return outorga
+
+
+@app.patch("/outorgas/{outorga_id}/state", response_model=OutorgaOut)
+def set_permit_state(outorga_id: int, data: RecordStateIn, db: Db, user: CurrentUser):
+    outorga = ensure_outorga(db, outorga_id, user)
+    outorga.is_active = data.is_active
     db.commit(); db.refresh(outorga)
     return outorga
 
@@ -575,21 +418,9 @@ def patch_demand(outorga_id: int, month: int, data: DemandPatch, db: Db, user: C
         raise HTTPException(status_code=422, detail="Vazão zero exige horas, dias e volume zero")
     if data.monthly_volume_m3 != data.max_flow_m3_h * data.daily_hours * data.authorized_days:
         raise HTTPException(status_code=422, detail="Volume mensal deve ser igual a vazão × horas × dias autorizados")
-    previous = {k: str(getattr(demand, k)) for k in ("max_flow_m3_h", "daily_hours", "authorized_days", "monthly_volume_m3")}
-    corrected = {k: str(v) for k, v in data.model_dump().items()}
-    db.add(DemandRevision(demand_id=demand.id, user_id=user.id, previous_values=previous, corrected_values=corrected))
     for key, value in data.model_dump().items(): setattr(demand, key, value)
     db.commit(); db.refresh(demand)
     return demand
-
-
-@app.get("/outorgas/{outorga_id}/monthly-demands/{month}/history")
-def demand_history(outorga_id: int, month: int, db: Db, user: CurrentUser):
-    outorga = ensure_outorga(db, outorga_id, user)
-    demand = db.scalar(select(MonthlyDemand).where(MonthlyDemand.outorga_id == outorga.id, MonthlyDemand.month == month))
-    if not demand: raise HTTPException(status_code=404, detail="Demanda mensal não encontrada")
-    revisions = db.scalars(select(DemandRevision).where(DemandRevision.demand_id == demand.id).order_by(DemandRevision.created_at.desc())).all()
-    return [{"id": revision.id, "user_id": revision.user_id, "previous_values": revision.previous_values, "corrected_values": revision.corrected_values, "created_at": revision.created_at} for revision in revisions]
 
 
 @app.get("/hydrometers", response_model=list[HydrometerOut])
@@ -604,27 +435,104 @@ def list_hydrometers(db: Db, user: CurrentUser, property_id: int | None = None, 
 @app.post("/hydrometers", status_code=201, response_model=HydrometerOut)
 def create_hydrometer(data: HydrometerIn, db: Db, user: CurrentUser):
     reservoir = ensure_reservoir(db, data.reservoir_id, user)
-    if data.outorga_id is not None:
-        outorga = ensure_outorga(db, data.outorga_id, user)
-        if outorga.property_id != reservoir.property_id: raise HTTPException(status_code=422, detail="Outorga e hidrômetro devem pertencer à mesma propriedade")
-        if not outorga.is_active: raise HTTPException(status_code=422, detail="A outorga está inativa")
-        raise HTTPException(status_code=409, detail="O cadastro atual não registra vigência histórica; crie o hidrômetro e registre o vínculo temporal em /hydrometers/{id}/outorga-links.")
     if data.kind == "saída" and data.outorga_id is not None:
         raise HTTPException(status_code=422, detail="Hidrômetro de saída não recebe comparação de outorga")
-    meter = Hydrometer(**data.model_dump()); db.add(meter); db.flush()
-    append_record_revision(db, user, reservoir.property_id, "hydrometer", meter.id, "create", {}, data.model_dump())
+    if data.outorga_id is not None:
+        outorga = ensure_outorga(db, data.outorga_id, user)
+        if outorga.property_id != reservoir.property_id:
+            raise HTTPException(status_code=422, detail="Outorga e hidrômetro devem pertencer à mesma propriedade")
+        if not outorga.is_active:
+            raise HTTPException(status_code=422, detail="A outorga está inativa")
+    meter = Hydrometer(**data.model_dump())
+    db.add(meter); db.commit(); db.refresh(meter)
+    return meter
+
+
+@app.patch("/hydrometers/{meter_id}", response_model=HydrometerOut)
+def edit_meter(meter_id: int, data: MeterEdit, db: Db, user: CurrentUser):
+    meter = db.get(Hydrometer, meter_id)
+    if not meter:
+        raise HTTPException(status_code=404, detail="Hidrômetro não encontrado")
+    reservoir = ensure_reservoir(db, meter.reservoir_id, user)
+    values = data.model_dump(exclude_unset=True)
+    if "outorga_id" in values:
+        if meter.kind == "saída" and values["outorga_id"] is not None:
+            raise HTTPException(status_code=422, detail="Hidrômetro de saída não pode ser vinculado a uma outorga")
+        if values["outorga_id"] is not None:
+            outorga = ensure_outorga(db, values["outorga_id"], user)
+            if outorga.property_id != reservoir.property_id:
+                raise HTTPException(status_code=422, detail="Outorga e hidrômetro devem pertencer à mesma propriedade")
+        meter.outorga_id = values["outorga_id"]
+    meter.name = data.name.strip()
+    meter.rated_power_kw = data.rated_power_kw
+    meter.rated_power_cv = data.rated_power_cv
+    if "latitude" in data.model_fields_set:
+        meter.latitude = data.latitude
+        meter.longitude = data.longitude
     db.commit(); db.refresh(meter)
     return meter
 
 
-@app.patch("/hydrometers/{hydrometer_id}/outorga/{outorga_id}", response_model=HydrometerOut)
-def link_hydrometer_outorga(hydrometer_id: int, outorga_id: int, db: Db, user: CurrentUser):
-    meter = db.get(Hydrometer, hydrometer_id)
-    if not meter: raise HTTPException(status_code=404, detail="Hidrômetro não encontrado")
-    reservoir = ensure_reservoir(db, meter.reservoir_id, user); outorga = ensure_outorga(db, outorga_id, user)
-    if meter.kind != "entrada" or outorga.property_id != reservoir.property_id or not outorga.is_active or not meter.is_active:
-        raise HTTPException(status_code=422, detail="Somente hidrômetro de entrada pode ser vinculado à outorga da mesma propriedade")
-    raise HTTPException(status_code=409, detail="A associação sem vigência foi descontinuada. Registre o período em /hydrometers/{id}/outorga-links.")
+@app.patch("/hydrometers/{meter_id}/state", response_model=HydrometerOut)
+def set_meter_state(meter_id: int, data: RecordStateIn, db: Db, user: CurrentUser):
+    meter = db.get(Hydrometer, meter_id)
+    if not meter:
+        raise HTTPException(status_code=404, detail="Hidrômetro não encontrado")
+    ensure_reservoir(db, meter.reservoir_id, user)
+    meter.is_active = data.is_active
+    db.commit(); db.refresh(meter)
+    return meter
+
+
+@app.post("/properties/{property_id}/permit-documents", status_code=201)
+def upload_permit_document(property_id: int, db: Db, user: CurrentUser, file: UploadFile = File(...)):
+    ensure_property(db, property_id, user)
+    payload = file.file.read(MAX_PDF_BYTES + 1)
+    try:
+        doc_status, text_content, fields = inspect_pdf(payload, file.content_type, ocr_config=settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    root = private_media_root() / "permits"
+    root.mkdir(parents=True, exist_ok=True)
+    storage_key = f"permits/{uuid4().hex}.pdf"
+    target = private_media_root() / storage_key
+    target.write_bytes(payload)
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", Path(file.filename or "outorga.pdf").name)[:180] or "outorga.pdf"
+    doc = ManagedDocument(
+        property_id=property_id,
+        uploaded_by_id=user.id,
+        storage_key=storage_key,
+        original_name=safe_name,
+        content_type="application/pdf",
+        size_bytes=len(payload),
+        processing_status=doc_status,
+        extracted_fields=fields,
+        sha256=hashlib.sha256(payload).hexdigest(),
+        extracted_text=text_content,
+    )
+    try:
+        db.add(doc); db.commit(); db.refresh(doc)
+    except Exception:
+        db.rollback(); target.unlink(missing_ok=True); raise
+    return {
+        "id": doc.id, "property_id": doc.property_id, "outorga_id": doc.outorga_id,
+        "original_name": doc.original_name, "size_bytes": doc.size_bytes,
+        "processing_status": doc.processing_status, "extracted_fields": doc.extracted_fields,
+        "created_at": doc.created_at,
+    }
+
+
+@app.get("/permit-documents/{document_id}/file")
+def download_permit_document(document_id: int, db: Db, user: CurrentUser):
+    doc = db.get(ManagedDocument, document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+    ensure_property(db, doc.property_id, user)
+    root = private_media_root().resolve()
+    target = (root / doc.storage_key).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo do documento não encontrado")
+    return FileResponse(target, media_type="application/pdf", filename=doc.original_name, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 def filter_reading_period(stmt, column, start: datetime | None, end: datetime | None):
@@ -649,38 +557,28 @@ def _aware_utc(value):
 
 
 def readings_for_outorga_period(db, property_id, outorga_id, start, end):
-    """Load only intervals for a permit with an explicit temporal assignment.
-
-    Rows whose old current pointer matches are included solely as unresolved
-    evidence so the comparison can report them as pending, never as measured.
-    """
+    """Carrega leituras de hidrômetros de entrada vinculados diretamente à outorga."""
     result = []
     meters = db.scalars(select(Hydrometer).join(Reservoir).where(
-        Reservoir.property_id == property_id, Hydrometer.kind == "entrada", Hydrometer.is_active.is_(True)
+        Reservoir.property_id == property_id,
+        Hydrometer.kind == "entrada",
+        Hydrometer.is_active.is_(True),
+        Hydrometer.outorga_id == outorga_id,
     ).order_by(Hydrometer.id)).all()
     start, end = _aware_utc(start), _aware_utc(end)
     for meter in meters:
-        links = db.scalars(select(HydrometerOutorgaLink).where(HydrometerOutorgaLink.hydrometer_id == meter.id)
-            .order_by(HydrometerOutorgaLink.valid_from_at)).all()
-        normalized_links = [SimpleNamespace(id=link.id, outorga_id=link.outorga_id,
-            valid_from_at=_aware_utc(link.valid_from_at), valid_until_at=_aware_utc(link.valid_until_at)) for link in links]
         stmt = select(HydrometerReading).where(HydrometerReading.hydrometer_id == meter.id,
             or_(and_(HydrometerReading.interval_start_at.is_not(None), HydrometerReading.interval_start_at < end, HydrometerReading.observed_at > start),
                 and_(HydrometerReading.interval_start_at.is_(None), HydrometerReading.observed_at >= start, HydrometerReading.observed_at < end)))
-        # Registration order lets compare_month expose delayed/out-of-order arrivals.
         for row in db.scalars(stmt.order_by(HydrometerReading.created_at, HydrometerReading.id)).all():
             observed = _aware_utc(row.observed_at)
             interval_start = _aware_utc(row.interval_start_at)
-            link, link_status = resolve_link(normalized_links, interval_start, observed)
-            resolved_id = link.outorga_id if link else None
-            if resolved_id != outorga_id and meter.outorga_id != outorga_id:
-                continue
             result.append(SimpleNamespace(id=row.id, external_id=row.external_id,
                 observed_at=observed, interval_start_at=interval_start, created_at=_aware_utc(row.created_at),
                 volume_m3=row.volume_m3, flow_m3_h=row.flow_m3_h, hydrometer_id=meter.id, unit=row.unit,
-                outorga_link_id=link.id if link else None,
-                resolved_outorga_id=resolved_id,
-                outorga_link_status="confirmado" if link else link_status,
+                outorga_link_id=None,
+                resolved_outorga_id=outorga_id,
+                outorga_link_status="confirmado",
                 source="simulada" if meter.is_demo else row.source,
                 quality="synthetic_demo" if meter.is_demo else row.quality))
     return result
@@ -886,204 +784,6 @@ def create_level_reading(station_id: int, data: LevelReadingIn, db: Db, user: Cu
     if data.level_m < station.minimum_m or data.level_m > min(station.maximum_m, reservoir.height_m):
         values["quality"] = "inconsistente: nível fora da faixa do sensor/reservatório; requer revisão"
     reading = LevelReading(station_id=station.id, **values); db.add(reading); db.commit(); db.refresh(reading); return reading
-
-
-def level_image_review_values(review: LevelImageReview) -> dict:
-    return {
-        "status": review.status,
-        "suggested_level_m": str(review.suggested_level_m) if review.suggested_level_m is not None else None,
-        "confirmed_level_m": str(review.confirmed_level_m) if review.confirmed_level_m is not None else None,
-        "method": review.method,
-        "inconclusive_reason": review.inconclusive_reason,
-        "calibration": review.calibration,
-    }
-
-
-def retired_image_reading():
-    raise HTTPException(status_code=410, detail="Leitura assistida por imagem descontinuada. Registre o nível diretamente.")
-
-
-@app.post("/level-stations/{station_id}/image-reviews", status_code=201, response_model=LevelImageReviewOut, dependencies=[Depends(retired_image_reading)])
-def upload_level_image(
-    station_id: int,
-    db: Db,
-    user: CurrentUser,
-    file: UploadFile = File(...),
-    captured_at: datetime = Form(...),
-):
-    station = ensure_level_station(db, station_id, user)
-    reservoir = ensure_reservoir(db, station.reservoir_id, user)
-    if captured_at.tzinfo is None or captured_at.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="Informe data e hora de captura com fuso horÃ¡rio.")
-    payload = file.file.read(settings.ruler_image_max_bytes + 1)
-    try:
-        analysis = validate_and_analyze_image(
-            payload,
-            file.content_type,
-            max_bytes=settings.ruler_image_max_bytes,
-            max_pixels=settings.ruler_image_max_pixels,
-        )
-    except RulerImageError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-    root = private_media_root()
-    stored_path = None
-    try:
-        storage_key = persist_original(payload, root, analysis.image_format)
-        stored_path = resolve_private_image(root, storage_key)
-        review = LevelImageReview(
-            property_id=reservoir.property_id,
-            station_id=station.id,
-            uploaded_by_id=user.id,
-            storage_key=storage_key,
-            original_name=sanitize_original_filename(file.filename),
-            content_type=analysis.content_type,
-            size_bytes=len(payload),
-            width_px=analysis.width,
-            height_px=analysis.height,
-            captured_at=captured_at.astimezone(timezone.utc),
-            status="inconclusive",
-            method=analysis.method,
-            inconclusive_reason=analysis.reason,
-            analysis_details=analysis.analysis_details,
-        )
-        db.add(review)
-        db.flush()
-        append_level_image_revision(db, review, user, "uploaded", {}, {
-            "status": review.status,
-            "captured_at": captured_at.isoformat(),
-            "unit": review.unit,
-            "method": review.method,
-            "inconclusive_reason": review.inconclusive_reason,
-            "original_name": review.original_name,
-        })
-        db.commit()
-        db.refresh(review)
-        return review
-    except Exception:
-        db.rollback()
-        if stored_path is not None:
-            stored_path.unlink(missing_ok=True)
-        raise
-
-
-@app.get("/level-stations/{station_id}/image-reviews", response_model=list[LevelImageReviewOut])
-def list_level_image_reviews(station_id: int, db: Db, user: CurrentUser, skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
-    station = ensure_level_station(db, station_id, user)
-    return db.scalars(select(LevelImageReview).where(LevelImageReview.station_id == station.id).order_by(LevelImageReview.captured_at.desc()).offset(skip).limit(limit)).all()
-
-
-@app.get("/level-image-reviews/{review_id}", response_model=LevelImageReviewOut)
-def get_level_image_review(review_id: int, db: Db, user: CurrentUser):
-    return ensure_level_image_review(db, review_id, user)
-
-
-@app.get("/level-image-reviews/{review_id}/image")
-def get_level_image(review_id: int, db: Db, user: CurrentUser):
-    review = ensure_level_image_review(db, review_id, user)
-    try:
-        path = resolve_private_image(private_media_root(), review.storage_key)
-    except RulerImageError:
-        raise HTTPException(status_code=404, detail="Imagem nÃ£o encontrada")
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Imagem nÃ£o encontrada")
-    return FileResponse(path, media_type=review.content_type, filename=review.original_name, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
-
-
-@app.post("/level-image-reviews/{review_id}/suggestion", response_model=LevelImageReviewOut, dependencies=[Depends(retired_image_reading)])
-def suggest_level_image_value(review_id: int, data: LevelImageSuggestionIn, db: Db, user: CurrentUser):
-    review = ensure_level_image_review(db, review_id, user)
-    station = ensure_level_station(db, review.station_id, user)
-    reservoir = ensure_reservoir(db, station.reservoir_id, user)
-    if data.level_m < station.minimum_m or data.level_m > min(station.maximum_m, reservoir.height_m):
-        raise HTTPException(status_code=422, detail="NÃ­vel informado fora da faixa fÃ­sica da estaÃ§Ã£o/reservatÃ³rio.")
-    previous = level_image_review_values(review)
-    mark_image_review_pending(review, db)
-    review.suggested_level_m = data.level_m
-    review.method = "manual_entry"
-    review.inconclusive_reason = None
-    review.calibration = None
-    append_level_image_revision(db, review, user, "manual_suggestion", previous, level_image_review_values(review))
-    db.commit(); db.refresh(review)
-    return review
-
-
-@app.post("/level-image-reviews/{review_id}/calibrate", response_model=LevelImageReviewOut, dependencies=[Depends(retired_image_reading)])
-def calibrate_level_image(review_id: int, data: RulerCalibrationIn, db: Db, user: CurrentUser):
-    review = ensure_level_image_review(db, review_id, user)
-    station = ensure_level_station(db, review.station_id, user)
-    reservoir = ensure_reservoir(db, station.reservoir_id, user)
-    try:
-        result = calibrated_level(
-            width=review.width_px,
-            height=review.height_px,
-            reference_1=data.reference_1.model_dump(),
-            reference_2=data.reference_2.model_dump(),
-            waterline=data.waterline.model_dump(),
-            minimum_m=station.minimum_m,
-            maximum_m=min(station.maximum_m, reservoir.height_m),
-        )
-    except RulerImageError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    previous = level_image_review_values(review)
-    calibration = {
-        "reference_1": {key: str(value) for key, value in data.reference_1.model_dump().items()},
-        "reference_2": {key: str(value) for key, value in data.reference_2.model_dump().items()},
-        "waterline": {key: str(value) for key, value in data.waterline.model_dump().items()},
-        "interpolation": "linear_y_between_two_reviewer-selected_marks_on_this_image",
-    }
-    mark_image_review_pending(review, db)
-    review.suggested_level_m = result
-    review.method = "reviewer_selected_individual_calibration"
-    review.inconclusive_reason = None
-    review.calibration = calibration
-    append_level_image_revision(db, review, user, "image_calibrated", previous, level_image_review_values(review))
-    db.commit(); db.refresh(review)
-    return review
-
-
-@app.post("/level-image-reviews/{review_id}/confirm", response_model=LevelImageConfirmationOut, dependencies=[Depends(retired_image_reading)])
-def confirm_level_image(review_id: int, data: LevelImageSuggestionIn, db: Db, user: CurrentUser):
-    review = ensure_level_image_review(db, review_id, user)
-    if review.status != "pending_review":
-        raise HTTPException(status_code=409, detail="Registre uma sugestÃ£o calibrada ou manual antes de confirmar a leitura.")
-    station = ensure_level_station(db, review.station_id, user)
-    reservoir = ensure_reservoir(db, station.reservoir_id, user)
-    if data.level_m < station.minimum_m or data.level_m > min(station.maximum_m, reservoir.height_m):
-        raise HTTPException(status_code=422, detail="NÃ­vel confirmado fora da faixa fÃ­sica da estaÃ§Ã£o/reservatÃ³rio.")
-    previous = level_image_review_values(review)
-    old_reading = db.scalar(select(LevelReading).where(LevelReading.image_review_id == review.id))
-    if old_reading is None:
-        reading = LevelReading(
-            station_id=station.id,
-            level_m=data.level_m,
-            observed_at=review.captured_at,
-            source="imagem_revisada",
-            quality="revisada por usuÃ¡rio; evidÃªncia fotogrÃ¡fica associada",
-            image_review_id=review.id,
-        )
-        db.add(reading)
-    else:
-        reading = old_reading
-        reading.level_m = data.level_m
-        reading.observed_at = review.captured_at
-        reading.source = "imagem_revisada"
-        reading.quality = "revisada por usuÃ¡rio; evidÃªncia fotogrÃ¡fica associada"
-    review.status = "confirmed"
-    review.confirmed_level_m = data.level_m
-    review.reviewed_by_id = user.id
-    review.reviewed_at = datetime.now(timezone.utc)
-    corrected = level_image_review_values(review)
-    corrected["reading_level_m"] = str(data.level_m)
-    append_level_image_revision(db, review, user, "confirmed_or_corrected", previous, corrected)
-    db.commit(); db.refresh(review); db.refresh(reading)
-    return {"review": review, "reading": reading}
-
-
-@app.get("/level-image-reviews/{review_id}/history", response_model=list[LevelImageReviewRevisionOut])
-def level_image_review_history(review_id: int, db: Db, user: CurrentUser):
-    review = ensure_level_image_review(db, review_id, user)
-    return db.scalars(select(LevelImageReviewRevision).where(LevelImageReviewRevision.review_id == review.id).order_by(LevelImageReviewRevision.created_at, LevelImageReviewRevision.id)).all()
 
 
 def _load_cemig_catalog():
@@ -1360,18 +1060,6 @@ def poll_live_evaporation_job(property_id: int, job_id: str, db: Db, user: Curre
     return {"status": "ready", "is_demo": False, "dashboard": dashboard_data, "elapsed_seconds": job["elapsed_seconds"]}
 
 
-@app.get("/evaporation/estimate/{property_id}")
-def estimate_evaporation(property_id: int, db: Db, user: CurrentUser):
-    prop = ensure_property(db, property_id, user)
-    if is_demo_property(settings, user, prop):
-        reservoir = db.scalar(select(Reservoir).where(Reservoir.property_id == property_id).order_by(Reservoir.id))
-        if reservoir:
-            return demo_balance(reservoir.id)
-    result = water_balance(area_m2=None, duration_days=None, rain_mm=None, inflow_m3=None, outflow_m3=None, other_outflow_m3=None, initial_volume_m3=None, final_volume_m3=None)
-    result["history"] = _integration_routes.monthly_history(property_id, db, user, datetime.now(ZoneInfo("America/Sao_Paulo")).year)["history"]
-    return result
-
-
 @app.get("/dashboard/{property_id}")
 def dashboard(property_id: int, db: Db, user: CurrentUser):
     prop = ensure_property(db, property_id, user)
@@ -1417,7 +1105,3 @@ def dashboard(property_id: int, db: Db, user: CurrentUser):
         "evaporation": {"status": "dados insuficientes", "message": "Informe área superficial, precipitação, níveis e fluxos do mesmo intervalo para calcular o balanço."},
         "coverage": "incompleto até haver cobertura diária registrada", "updated_at": datetime.now(timezone.utc),
     }
-
-
-# Routes need the authorization helpers defined above; registration is deliberately last.
-from app import integration_routes as _integration_routes  # noqa: E402,F401

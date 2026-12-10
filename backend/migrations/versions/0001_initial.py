@@ -1,6 +1,6 @@
 """Initial Triton schema. Revision ID: 0001_initial."""
 from alembic import op
-from app.db.base import Base
+from app.database import Base
 import app.models  # noqa: F401
 
 revision = "0001_initial"
